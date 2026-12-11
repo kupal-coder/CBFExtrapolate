@@ -1,0 +1,42 @@
+name: Extract Android64 package
+
+on:
+  push:
+    paths:
+      - .github/workflows/extract-android64.yml
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download successful Android build
+        uses: actions/download-artifact@v4
+        with:
+          name: CBFExtrapolate-android64
+          run-id: 48755345813
+          github-token: ${{ github.token }}
+          path: package
+      - name: Make package retrievable through GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, os, pathlib, subprocess
+          packages = list(pathlib.Path('package').glob('*.geode'))
+          if len(packages) != 1:
+              raise SystemExit(f'Expected one .geode package, found {len(packages)}')
+          data = packages[0].read_bytes()
+          with open('/tmp/geode-blob.json', 'w') as f:
+              json.dump({'content': base64.b64encode(data).decode('ascii'), 'encoding': 'base64'}, f)
+          response = subprocess.check_output([
+              'gh', 'api', '--method', 'POST',
+              f'repos/{os.environ["GITHUB_REPOSITORY"]}/git/blobs',
+              '--input', '/tmp/geode-blob.json'
+          ], text=True)
+          blob = json.loads(response)
+          print(f'::notice title=Geode package blob::{blob["sha"]} {hashlib.sha256(data).hexdigest()} {len(data)}')
+          PY
