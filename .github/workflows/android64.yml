@@ -1,0 +1,24 @@
+name: Android 64-bit build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/android64.yml
+
+jobs:
+  android64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Android 64-bit mod
+        id: build
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          target: Android64
+      - name: Upload Android 64-bit package
+        uses: actions/upload-artifact@v4
+        with:
+          name: CBFExtrapolate-android64
+          path: ${{ steps.build.outputs.build-output }}/*.geode
+          if-no-files-found: error

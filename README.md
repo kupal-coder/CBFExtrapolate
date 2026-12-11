@@ -59,3 +59,10 @@ run the game on representative low-memory/low-end and high-refresh-rate devices,
 including long play sessions, background/resume, pause/reset, dual play, dense
 levels, and CBF enabled and disabled. Capture platform crash logs for any
 failure.
+
+For an Android 64-bit package without waiting for other platforms, run the
+**Android 64-bit build** workflow from the Actions tab once the workflow is on
+the default branch. Download its `CBFExtrapolate-android64` artifact and
+extract the `.geode` file. GitHub requires you to sign in to download Actions
+artifacts. The multi-platform workflow also packages successful builds if a
+platform fails, but publishes tag releases only when every build succeeds.
