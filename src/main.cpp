@@ -2,6 +2,8 @@
 #include "physics/collisions.hpp"
 #include "physics/gjbasegamelayer.hpp"
 #include "physics/player.hpp"
+#include "prediction/timeline.hpp"
+#include "prediction/tree.hpp"
 #include "timestamp.hpp"
 #include "trajectory/trajectory.hpp"
 #include <Geode/Geode.hpp>
@@ -15,6 +17,9 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/RingObject.hpp>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 using namespace geode::prelude;
 
@@ -134,7 +139,7 @@ static void syncFakePlayer(PlayerObject *fake, PlayerObject *real) {
   fake->m_touchedRing = real->m_touchedRing;
   fake->m_touchedCustomRing = real->m_touchedCustomRing;
   fake->m_touchedGravityPortal = real->m_touchedGravityPortal;
-  fake->m_ringRelatedSet = real->m_ringRelatedSet;
+  fake->m_usedRings = real->m_usedRings;
   fake->m_lastActivatedPortal = real->m_lastActivatedPortal;
 
   if (fake->m_collisionLogTop)
@@ -172,7 +177,7 @@ static void syncFakePlayer(PlayerObject *fake, PlayerObject *real) {
   fake->m_stateFlipGravity = real->m_stateFlipGravity;
   fake->m_stateForce = real->m_stateForce;
   fake->m_stateForceVector = real->m_stateForceVector;
-  fake->m_jumpPadRelated = real->m_jumpPadRelated;
+  fake->m_touchedForceIds = real->m_touchedForceIds;
 
   fake->m_dashX = real->m_dashX;
   fake->m_dashY = real->m_dashY;
@@ -329,7 +334,9 @@ class $modify(MyBGL, GJBaseGameLayer) {
   }
 
   struct SavedNodeState {
-    cocos2d::CCNode *node;
+    // Keep a node alive until restoration even if rendering removes it.
+    geode::Ref<cocos2d::CCNode> node;
+    cocos2d::CCNode *parent;
     cocos2d::CCPoint position;
     float rotation;
     float scaleX;
@@ -339,60 +346,45 @@ class $modify(MyBGL, GJBaseGameLayer) {
     bool hasOpacity;
   };
 
-  void saveNodePositionsRecursive(cocos2d::CCNode *node,
-                                  std::vector<SavedNodeState> &saved) {
-    if (!node)
-      return;
-    unsigned char opacity = 255;
-    bool hasOpacity = false;
-    if (auto rgba = dynamic_cast<cocos2d::CCRGBAProtocol *>(node)) {
-      opacity = rgba->getOpacity();
-      hasOpacity = true;
-    }
-    saved.push_back({node, node->getPosition(), node->getRotation(),
-                     node->getScaleX(), node->getScaleY(), node->isVisible(),
-                     opacity, hasOpacity});
-    if (node->getChildren()) {
-      for (auto *child :
-           geode::cocos::CCArrayExt<cocos2d::CCNode *>(node->getChildren())) {
-        saveNodePositionsRecursive(child, saved);
-      }
-    }
-  }
-
-  void
-  collectAliveNodesRecursive(cocos2d::CCNode *node,
-                             std::unordered_set<cocos2d::CCNode *> &alive) {
-    if (!node)
-      return;
-    alive.insert(node);
-    if (node->getChildren()) {
-      for (auto *child :
-           geode::cocos::CCArrayExt<cocos2d::CCNode *>(node->getChildren())) {
-        collectAliveNodesRecursive(child, alive);
-      }
-    }
-  }
-
-  void restoreNodePositions(const std::vector<SavedNodeState> &saved,
-                            cocos2d::CCNode *root) {
-    if (!root)
-      return;
-    std::unordered_set<cocos2d::CCNode *> alive;
-    collectAliveNodesRecursive(root, alive);
-
-    for (const auto &state : saved) {
-      if (alive.contains(state.node)) {
-        state.node->setPosition(state.position);
-        state.node->setRotation(state.rotation);
-        state.node->setScaleX(state.scaleX);
-        state.node->setScaleY(state.scaleY);
-        state.node->setVisible(state.visible);
-        if (state.hasOpacity) {
-          if (auto rgba = dynamic_cast<cocos2d::CCRGBAProtocol *>(state.node)) {
-            rgba->setOpacity(state.opacity);
+  bool saveNodePositions(cocos2d::CCNode *root,
+                         std::vector<SavedNodeState> &saved,
+                         std::size_t &remaining) {
+    return prediction::walkTree(
+        root, remaining,
+        [](cocos2d::CCNode *node, auto enqueue) {
+          if (auto children = node->getChildren()) {
+            for (auto *child :
+                 geode::cocos::CCArrayExt<cocos2d::CCNode *>(children)) {
+              if (!enqueue(child))
+                return false;
+            }
           }
-        }
+          return true;
+        },
+        [&](cocos2d::CCNode *node) {
+          auto rgba = dynamic_cast<cocos2d::CCRGBAProtocol *>(node);
+          saved.push_back({node, node->getParent(), node->getPosition(),
+                           node->getRotation(), node->getScaleX(),
+                           node->getScaleY(), node->isVisible(),
+                           static_cast<unsigned char>(rgba ? rgba->getOpacity() : 255),
+                           rgba != nullptr});
+        });
+  }
+
+  void restoreNodePositions(const std::vector<SavedNodeState> &saved) {
+    for (const auto &state : saved) {
+      auto node = state.node.data();
+      // Do not modify nodes that were reparented during the render.
+      if (node->getParent() != state.parent)
+        continue;
+      node->setPosition(state.position);
+      node->setRotation(state.rotation);
+      node->setScaleX(state.scaleX);
+      node->setScaleY(state.scaleY);
+      node->setVisible(state.visible);
+      if (state.hasOpacity) {
+        if (auto rgba = dynamic_cast<cocos2d::CCRGBAProtocol *>(node))
+          rgba->setOpacity(state.opacity);
       }
     }
   }
@@ -452,7 +444,7 @@ class $modify(MyBGL, GJBaseGameLayer) {
   }
 
   void collisionCheckObjects(PlayerObject *player,
-                             gd::vector<GameObject *> *objects, int length,
+                             std::vector<GameObject *> *objects, int length,
                              float dt) {
     if (g_softToggle) {
       GJBaseGameLayer::collisionCheckObjects(player, objects, length, dt);
@@ -528,17 +520,33 @@ class $modify(MyBGL, GJBaseGameLayer) {
     bool isPlatformer = (m_player1 && m_player1->m_isPlatformer) ||
                         (m_player2 && m_player2->m_isPlatformer);
 
+    auto director = CCDirector::sharedDirector();
+    auto scene = director ? director->getRunningScene() : nullptr;
     bool paused = playLayer->getChildByType<PauseLayer>(0) != nullptr ||
-                  CCDirector::sharedDirector()
-                          ->getRunningScene()
-                          ->getChildByType<PauseLayer>(0) != nullptr;
+                  (scene && scene->getChildByType<PauseLayer>(0) != nullptr);
 
     bool flipping = playLayer->isFlipping();
 
-    if (g_softToggle || paused || isPlatformer || flipping) {
+    // On unusually large queues or incomplete scenes, render normally instead
+    // of performing a partial prediction or blocking a slow device.
+    if (g_softToggle || paused || isPlatformer || flipping || !scene ||
+        !m_objectLayer || !m_levelSettings ||
+        !prediction::queueWithinBudget(m_queuedButtons.size())) {
       GJBaseGameLayer::visit();
       return;
     }
+
+    // Rendering hooks from other mods can remove layers or players. Keep
+    // the original objects alive until all temporary state is restored.
+    geode::Ref<GJBaseGameLayer> keepLayerAlive(this);
+    geode::Ref<PlayerObject> originalPlayer1(m_player1);
+    geode::Ref<PlayerObject> originalPlayer2(m_player2);
+    geode::Ref<cocos2d::CCNode> originalObjectLayer(m_objectLayer);
+    geode::Ref<GJGroundLayer> originalGround1(m_groundLayer);
+    geode::Ref<GJGroundLayer> originalGround2(m_groundLayer2);
+    geode::Ref<cocos2d::CCNode> originalBackground(m_background);
+    geode::Ref<cocos2d::CCNode> originalInShader(m_inShaderObjectLayer);
+    geode::Ref<cocos2d::CCNode> originalAboveShader(m_aboveShaderObjectLayer);
 
     GJGameState origGameState = m_gameState;
     auto origTweenActions = m_gameState.m_tweenActions;
@@ -577,6 +585,11 @@ class $modify(MyBGL, GJBaseGameLayer) {
       }
     }
     Bot::get()->trajectory().deactivateAllRemembered();
+    if ((hasP1 && !m_fields->m_fakePlayer1) ||
+        (hasP2 && m_gameState.m_isDualMode && !m_fields->m_fakePlayer2)) {
+      GJBaseGameLayer::visit();
+      return;
+    }
 
     CCPoint origP1 = {0, 0};
     CCPoint origP1Rob = {0, 0};
@@ -613,9 +626,15 @@ class $modify(MyBGL, GJBaseGameLayer) {
     std::vector<SavedNodeState> savedGroundChildren2;
     std::vector<SavedNodeState> savedMiddleground;
 
-    saveNodePositionsRecursive(m_groundLayer, savedGroundChildren1);
-    saveNodePositionsRecursive(m_groundLayer2, savedGroundChildren2);
-    saveNodePositionsRecursive(m_middleground, savedMiddleground);
+    std::size_t nodesRemaining = prediction::kMaxSnapshotNodes;
+    if (!saveNodePositions(m_groundLayer, savedGroundChildren1, nodesRemaining) ||
+        !saveNodePositions(m_groundLayer2, savedGroundChildren2, nodesRemaining) ||
+        !saveNodePositions(m_middleground, savedMiddleground, nodesRemaining)) {
+      // Nothing has been extrapolated yet, so an incomplete snapshot can be
+      // discarded safely and the unmodified frame rendered normally.
+      GJBaseGameLayer::visit();
+      return;
+    }
 
     float origObjRot = m_objectLayer ? m_objectLayer->getRotation() : 0.f;
     float origGroundRot = m_groundLayer ? m_groundLayer->getRotation() : 0.f;
@@ -665,37 +684,15 @@ class $modify(MyBGL, GJBaseGameLayer) {
         [&](PlayerObject *player, PlayerState &state,
             const std::vector<PlayerButtonCommand> &pendingClicks,
             double tCurrent, double timeScale) {
-          double dtSeconds = tCurrent - state.lastTime;
-          if (dtSeconds < 0.0)
-            dtSeconds = 0.0;
-
-          std::vector<PlayerButtonCommand> sortedClicks = pendingClicks;
-          if (g_cbfSoftToggle && m_clickBetweenSteps) {
-            double stepDuration = (0.25 / 60.0) / timeScale;
-            for (auto &cmd : sortedClicks) {
-              double elapsed = cmd.m_timestamp - state.lastTime;
-              if (elapsed < 0.0)
-                elapsed = 0.0;
-              int stepIndex = static_cast<int>(elapsed / stepDuration);
-              cmd.m_timestamp =
-                  state.lastTime + (stepIndex + 0.5) * stepDuration;
-            }
-          }
-          std::sort(
-              sortedClicks.begin(), sortedClicks.end(),
-              [](const PlayerButtonCommand &a, const PlayerButtonCommand &b) {
-                return a.m_timestamp < b.m_timestamp;
-              });
-
           g_extrapolating = true;
 
-          double currentTime = state.lastTime;
-          double targetTime = state.lastTime + dtSeconds;
           state.isDead = false;
 
           auto updatePlayerSubstepped = [&](double dtFrames) {
-            double remaining = dtFrames;
-            double stepSize = 0.25;
+            if (!std::isfinite(dtFrames) || dtFrames <= 0.0)
+              return;
+            double remaining = std::min(dtFrames, prediction::kMaxFrames);
+            double stepSize = prediction::kMaxFrames;
 
             while (remaining > 0.0) {
               double currentStep = std::min(remaining, stepSize);
@@ -759,29 +756,15 @@ class $modify(MyBGL, GJBaseGameLayer) {
             m_fields->m_enableSolidCollisions = true;
           };
 
-          for (const auto &cmd : sortedClicks) {
-            if (cmd.m_timestamp > currentTime && cmd.m_timestamp < targetTime) {
-              double dt = (cmd.m_timestamp - currentTime) * timeScale;
-              double dtFrames = dt * 60.0;
-
-              updatePlayerSubstepped(dtFrames);
-
-              currentTime = cmd.m_timestamp;
-
-              if (cmd.m_isPush) {
-                extrapolatePushButton(player, cmd.m_button);
-              } else {
-                extrapolateReleaseButton(player, cmd.m_button);
-              }
-            }
-          }
-
-          if (targetTime > currentTime) {
-            double dt = (targetTime - currentTime) * timeScale;
-            double dtFrames = dt * 60.0;
-
-            updatePlayerSubstepped(dtFrames);
-          }
+          prediction::runTimeline(
+              pendingClicks, state.lastTime, tCurrent, timeScale,
+              g_cbfSoftToggle && m_clickBetweenSteps, updatePlayerSubstepped,
+              [&](const PlayerButtonCommand &cmd) {
+                if (cmd.m_isPush)
+                  extrapolatePushButton(player, cmd.m_button);
+                else
+                  extrapolateReleaseButton(player, cmd.m_button);
+              });
 
           player->m_isDead = false;
 
@@ -800,20 +783,11 @@ class $modify(MyBGL, GJBaseGameLayer) {
             timeScale = (state.lastDt / 60.0f) / diff;
           }
         }
-        if (!std::isfinite(timeScale) || timeScale <= 0.0) {
-          timeScale = 1.0;
-        }
-        double dtSeconds = tCurrent - state.lastTime;
-        if (dtSeconds < 0.0) {
-          dtSeconds = 0.0;
-        }
-        double maxDtSeconds = (0.25 / 60.0) / timeScale;
-        if (dtSeconds > maxDtSeconds) {
-          dtSeconds = maxDtSeconds;
-        }
-        double tCurrentClamped = state.lastTime + dtSeconds;
+        auto window = prediction::makeWindow(state.lastTime, tCurrent, timeScale);
+        timeScale = window.timeScale;
+        double tCurrentClamped = window.end;
 
-        if (dtSeconds >= 0.0 && dtSeconds < 2.0) {
+        if (window.valid) {
           std::vector<PlayerButtonCommand> pendingClicks;
           if (hasCBF) {
             bool isTwoPlayer =
@@ -861,20 +835,11 @@ class $modify(MyBGL, GJBaseGameLayer) {
             timeScale = (state.lastDt / 60.0f) / diff;
           }
         }
-        if (!std::isfinite(timeScale) || timeScale <= 0.0) {
-          timeScale = 1.0;
-        }
-        double dtSeconds = tCurrent - state.lastTime;
-        if (dtSeconds < 0.0) {
-          dtSeconds = 0.0;
-        }
-        double maxDtSeconds = (0.25 / 60.0) / timeScale;
-        if (dtSeconds > maxDtSeconds) {
-          dtSeconds = maxDtSeconds;
-        }
-        double tCurrentClamped = state.lastTime + dtSeconds;
+        auto window = prediction::makeWindow(state.lastTime, tCurrent, timeScale);
+        timeScale = window.timeScale;
+        double tCurrentClamped = window.end;
 
-        if (dtSeconds >= 0.0 && dtSeconds < 2.0) {
+        if (window.valid) {
           std::vector<PlayerButtonCommand> pendingClicks;
           if (hasCBF) {
             bool isTwoPlayer =
@@ -924,26 +889,19 @@ class $modify(MyBGL, GJBaseGameLayer) {
           timeScale = (m_fields->p1.lastDt / 60.0f) / diff;
         }
       }
-      if (!std::isfinite(timeScale) || timeScale <= 0.0) {
-        timeScale = 1.0;
-      }
-      double dtSeconds = tCurrent - m_fields->p1.lastTime;
-      if (dtSeconds < 0.0) {
-        dtSeconds = 0.0;
-      }
-      double maxDtSeconds = (0.25 / 60.0) / timeScale;
-      if (dtSeconds > maxDtSeconds) {
-        dtSeconds = maxDtSeconds;
-      }
+      auto window = prediction::makeWindow(m_fields->p1.lastTime, tCurrent,
+                                           timeScale);
+      timeScale = window.timeScale;
+      double dtSeconds = window.seconds;
 
-      if (dtSeconds >= 0.0 && dtSeconds < 2.0) {
+      if (window.valid) {
         camState = saveCameraState();
         cameraExtrapolated = true;
 
         double warpedDt = dtSeconds * timeScale;
         float dtFloat = static_cast<float>(warpedDt);
 
-        gd::unordered_map<int, GJValueTween> filteredTweens;
+        std::unordered_map<int, GJValueTween> filteredTweens;
         for (const auto &[actionID, tween] : m_gameState.m_tweenActions) {
           if (actionID == 1 || actionID == 2 || actionID == 7 ||
               (actionID >= 10 && actionID <= 19) || actionID == 21 ||
@@ -967,33 +925,37 @@ class $modify(MyBGL, GJBaseGameLayer) {
       restoreCameraState(camState);
       m_gameState = origGameState;
 
-      if (hasObj) {
+      if (hasObj && m_objectLayer == originalObjectLayer.data()) {
         m_objectLayer->setPosition(origObj);
         m_objectLayer->setScaleX(origObjScaleX);
         m_objectLayer->setScaleY(origObjScaleY);
         m_objectLayer->setRotation(origObjRot);
       }
-      restoreGroundState(m_groundLayer, groundState1);
-      restoreGroundState(m_groundLayer2, groundState2);
+      if (m_groundLayer == originalGround1.data())
+        restoreGroundState(m_groundLayer, groundState1);
+      if (m_groundLayer2 == originalGround2.data())
+        restoreGroundState(m_groundLayer2, groundState2);
 
-      restoreNodePositions(savedGroundChildren1, m_groundLayer);
-      restoreNodePositions(savedGroundChildren2, m_groundLayer2);
-      restoreNodePositions(savedMiddleground, m_middleground);
+      restoreNodePositions(savedGroundChildren1);
+      restoreNodePositions(savedGroundChildren2);
+      restoreNodePositions(savedMiddleground);
 
-      if (hasBg) {
+      if (hasBg && m_background == originalBackground.data()) {
         m_background->setPosition(origBgPos);
         m_background->setScaleX(origBgScaleX);
         m_background->setScaleY(origBgScaleY);
         m_background->setRotation(origBgRot);
       }
 
-      if (m_inShaderObjectLayer) {
+      if (m_inShaderObjectLayer &&
+          m_inShaderObjectLayer == originalInShader.data()) {
         m_inShaderObjectLayer->setPosition(origInShaderObjPos);
         m_inShaderObjectLayer->setScaleX(origInShaderObjScaleX);
         m_inShaderObjectLayer->setScaleY(origInShaderObjScaleY);
         m_inShaderObjectLayer->setRotation(origInShaderObjRot);
       }
-      if (m_aboveShaderObjectLayer) {
+      if (m_aboveShaderObjectLayer &&
+          m_aboveShaderObjectLayer == originalAboveShader.data()) {
         m_aboveShaderObjectLayer->setPosition(origAboveShaderObjPos);
         m_aboveShaderObjectLayer->setScaleX(origAboveShaderObjScaleX);
         m_aboveShaderObjectLayer->setScaleY(origAboveShaderObjScaleY);
@@ -1001,12 +963,12 @@ class $modify(MyBGL, GJBaseGameLayer) {
       }
     }
 
-    if (hasP1 && simulatedP1) {
+    if (hasP1 && simulatedP1 && m_player1 == originalPlayer1.data()) {
       m_player1->CCNode::setPosition(origP1);
       m_player1->m_position = origP1Rob;
 
     }
-    if (hasP2 && simulatedP2) {
+    if (hasP2 && simulatedP2 && m_player2 == originalPlayer2.data()) {
       m_player2->CCNode::setPosition(origP2);
       m_player2->m_position = origP2Rob;
 
@@ -1211,8 +1173,8 @@ class $modify(MyPlayLayer, PlayLayer) {
     (void)self.setHookPriority("PlayLayer::fullReset", Priority::VeryEarly);
   }
 
-  bool init(GJGameLevel *level, bool useReplay, bool dontCreateObjects) {
-    if (!PlayLayer::init(level, useReplay, dontCreateObjects))
+  bool init(GJGameLevel *level, bool dontCreateObjects) {
+    if (!PlayLayer::init(level, dontCreateObjects))
       return false;
 
     return true;

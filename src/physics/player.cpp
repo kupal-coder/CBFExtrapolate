@@ -201,7 +201,7 @@ void ringJump(PlayerObject *player, RingObject *ring) {
   if (!ring)
     return;
 
-  if (player->m_ringRelatedSet.count(ring->m_uniqueID))
+  if (player->m_usedRings.count(ring->m_uniqueID))
     return;
 
   bool isCustomOrTeleportRing =
@@ -233,7 +233,7 @@ void ringJump(PlayerObject *player, RingObject *ring) {
 
   player->m_ringJumpRelated = true;
 
-  player->m_ringRelatedSet.insert(ring->m_uniqueID);
+  player->m_usedRings.insert(ring->m_uniqueID);
 
   // omitting event triggering; we don't want that to happen here methinks
 

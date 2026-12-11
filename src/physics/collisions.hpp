@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Geode/Geode.hpp>
+#include <vector>
 
 #include "bot/bot.hpp"
 #include "object.hpp"
@@ -78,8 +79,10 @@ inline bool activatingPortal(GJBaseGameLayer *pl, PlayerObject *player,
     }
 
     player->setPosition(position);
-    player->m_iconSprite->setPosition(position);
-    player->m_vehicleSprite->setPosition(position);
+    if (player->m_iconSprite)
+      player->m_iconSprite->setPosition(position);
+    if (player->m_vehicleSprite)
+      player->m_vehicleSprite->setPosition(position);
 
     player->m_lastPortalPos = portal->getPosition();
     player->m_lastActivatedPortal = portal;
@@ -130,7 +133,7 @@ void bumpPlayerFromGJBGL(GJBaseGameLayer *pl, PlayerObject *player,
 // }
 
 void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
-                           gd::vector<GameObject *> *objects, int objectCount,
+                           std::vector<GameObject *> *objects, int objectCount,
                            float dt, bool enableSolids = true);
 
 void triggerObject(EffectGameObject *obj, GJBaseGameLayer *pl,

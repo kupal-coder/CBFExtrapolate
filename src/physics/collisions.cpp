@@ -2,6 +2,7 @@
 
 #include <Geode/Enums.hpp>
 #include <Geode/Geode.hpp>
+#include "prediction/safety.hpp"
 
 #include "bot/bot.hpp"
 #include "gravity.hpp"
@@ -319,20 +320,11 @@ void bumpPlayerFromGJBGL(GJBaseGameLayer *pl, PlayerObject *player,
 //     return ret;
 // }
 
-static void *g_PlayerObject_getOrientedBox = nullptr;
-static void *g_PlayerObject_updateOrientedBox = nullptr;
-
-$execute {
-  g_PlayerObject_getOrientedBox =
-      reinterpret_cast<void *>(geode::base::get() + 0x38a8c0);
-  g_PlayerObject_updateOrientedBox =
-      reinterpret_cast<void *>(geode::base::get() + 0x19e5f0);
-}
-
 void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
-                           gd::vector<GameObject *> *objects, int objectCount,
+                           std::vector<GameObject *> *objects, int objectCount,
                            float dt, bool enableSolids) {
-  if (objectCount <= 0)
+  if (!pl || !pl->m_levelSettings || !player || !objects || objectCount <= 0 ||
+      !prediction::collisionBatchFits(objectCount, objects->size()))
     return;
 
   CCRect playerRect = player->getObjectRect();
@@ -364,6 +356,10 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
         continue;
       }
 
+      if (!prediction::collisionCacheFits(pl->m_solidCollisionObjectsCount,
+                                           pl->m_solidCollisionObjectsIndex,
+                                           pl->m_solidCollisionObjects.size()))
+        return;
       if (pl->m_solidCollisionObjectsCount < pl->m_solidCollisionObjectsIndex) {
         pl->m_solidCollisionObjects.at(pl->m_solidCollisionObjectsCount) =
             object;
@@ -385,6 +381,10 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
       if (Bot::get()->trajectory().isFakePlayer(player)) {
         continue;
       }
+      if (!prediction::collisionCacheFits(pl->m_hazardCollisionObjectsCount,
+                                           pl->m_hazardCollisionObjectsIndex,
+                                           pl->m_hazardCollisionObjects.size()))
+        return;
       if (pl->m_hazardCollisionObjectsCount <
           pl->m_hazardCollisionObjectsIndex) {
         pl->m_hazardCollisionObjects.at(pl->m_hazardCollisionObjectsCount) =
@@ -431,7 +431,7 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
       OBB2D *box = object->getOrientedBox();
       player->updateOrientedBox();
       OBB2D *playerBox = ((GameObject *)(player))->getOrientedBox();
-      overlaps = box->overlaps1Way(playerBox);
+      overlaps = box && playerBox && box->overlaps1Way(playerBox);
     }
 
     if (object->m_objectType == GameObjectType::Slope) {
@@ -501,7 +501,8 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
     case GameObjectType::SpiderOrb:
     case GameObjectType::YellowJumpRing:
     case GameObjectType::TeleportOrb:
-      if (!player->m_touchingRings->containsObject(object)) {
+      if (player->m_touchingRings &&
+          !player->m_touchingRings->containsObject(object)) {
         player->m_touchingRings->addObject(object);
       }
       player->m_touchedRings.insert(object->m_uniqueID);
@@ -577,12 +578,12 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
         ForceBlockGameObject *forceBlock = (ForceBlockGameObject *)object;
         int forceID = forceBlock->m_forceID;
         if (forceID > 0) {
-          if (player->m_jumpPadRelated.count(forceID)) {
-            if (player->m_jumpPadRelated.at(forceID)) {
+          if (player->m_touchedForceIds.count(forceID)) {
+            if (player->m_touchedForceIds.at(forceID)) {
               break;
             }
           }
-          player->m_jumpPadRelated.insert({forceID, true});
+          player->m_touchedForceIds.insert({forceID, true});
         }
 
         // void* fnPtr = reinterpret_cast<void*>(geode::base::get()
@@ -688,6 +689,8 @@ void triggerObject(EffectGameObject *object, GJBaseGameLayer *pl,
 }
 
 void checkSpawnObjects(GJBaseGameLayer *pl, PlayerObject *player) {
+  if (!pl || !player || !pl->m_spawnObjects)
+    return;
   CCPoint position = player->getPosition();
 
   cocos2d::CCArray *objects =
@@ -709,6 +712,8 @@ void checkSpawnObjects(GJBaseGameLayer *pl, PlayerObject *player) {
        i++) {
     SpawnTriggerGameObject *object =
         (SpawnTriggerGameObject *)objects->objectAtIndex(i);
+    if (!object)
+      continue;
     if (object->m_objectID != 2066 && object->m_objectID != 2900 &&
         object->m_objectID != 3022 && object->m_objectID != 901) {
       continue;

@@ -1,0 +1,18 @@
+name: Prediction timing tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  timing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run 1,000 timing and safety regression cases
+        run: tests/run.sh
+      - name: Run with address and undefined-behavior sanitizers
+        run: |
+          g++ -std=c++23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc tests/timeline_test.cpp -o /tmp/cbf-safety-tests
+          /tmp/cbf-safety-tests
