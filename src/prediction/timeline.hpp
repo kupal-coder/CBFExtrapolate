@@ -36,6 +36,31 @@ inline Window makeWindow(double last, double now, double timeScale) {
     end = last;
   return {end, end - last, timeScale, true};
 }
+
+// Thresholds for the tick measurement: below these values the recorded ticks
+// are missing or too close together for their spacing to be a usable estimate
+// of the rendered frame time, so the level's time warp is used instead.
+constexpr double kMinTickTime = 0.0001;
+constexpr double kMinTickSpacing = 0.001;
+
+// Window for a player whose previous physics tick started at previousTick and
+// whose latest one started at lastTick, with tickSeconds of game time simulated
+// between them. The spacing of the physics ticks is used to recover the time
+// scale actually in effect (which differs from the level's time warp while the
+// game catches up or runs slow), falling back to timeWarp when a tick has not
+// been recorded or the measurement is unusable.
+inline Window playerWindow(double previousTick, double lastTick,
+                           double tickSeconds, double timeWarp, double now) {
+  double timeScale = timeWarp;
+  if (previousTick > kMinTickTime && lastTick > previousTick &&
+      tickSeconds > kMinTickTime) {
+    const double spacing = lastTick - previousTick;
+    if (spacing > kMinTickSpacing)
+      timeScale = (tickSeconds / kFramesPerSecond) / spacing;
+  }
+  return makeWindow(lastTick, now, timeScale);
+}
+
 namespace detail {
 // True when every command is usable as-is: a finite timestamp inside the open
 // interval (start, end] and in non-decreasing order, which is what the game's

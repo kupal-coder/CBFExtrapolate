@@ -247,6 +247,67 @@ static void targetedCases() {
   require(calls == 0, -1, "reversed timeline executed callbacks");
 }
 
+// The window for a player is derived once per frame from the spacing of its
+// physics ticks; a degenerate measurement must fall back to the time warp
+// instead of producing an unusable window.
+static void playerWindowCases() {
+  // Tick spacing of 10 ms with 0.6 of a render tick's worth of game time
+  // simulated in between implies a time scale of 1.0, not the level's 4x warp.
+  auto measured = prediction::playerWindow(1.000, 1.010, 0.6, 4.0, 1.014);
+  require(measured.valid, -1, "measured window rejected");
+  require(near(measured.timeScale, 1.0), -1,
+          "time scale was not recovered from tick spacing");
+  require(near(measured.seconds, 0.004) && near(measured.end, 1.014), -1,
+          "measured window covered the wrong interval");
+  require(measured.seconds * measured.timeScale * prediction::kFramesPerSecond <=
+              prediction::kMaxFrames + 1e-12,
+          -1, "measured window exceeded the frame budget");
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  struct Fallback {
+    double previousTick;
+    double lastTick;
+    double tickSeconds;
+    double warp;
+    const char *reason;
+  };
+  const Fallback fallbacks[] = {
+      {0.0, 1.0, 0.6, 2.0, "missing previous tick"},
+      {1.0, 1.0, 0.6, 2.0, "repeated tick"},
+      {2.0, 1.0, 0.6, 2.0, "backwards tick"},
+      {1.0, 1.010, 0.0, 2.0, "no simulated time"},
+      {1.0, 1.010, -0.5, 2.0, "negative simulated time"},
+      {1.0, 1.0005, 0.6, 2.0, "ticks too close together"},
+      {nan, 1.010, 0.6, 2.0, "non-finite previous tick"},
+  };
+  for (const auto &fallback : fallbacks) {
+    auto window = prediction::playerWindow(fallback.previousTick,
+                                           fallback.lastTick, fallback.tickSeconds,
+                                           fallback.warp, 2.0);
+    require(window.valid && near(window.timeScale, fallback.warp), -1,
+            fallback.reason);
+    require(window.seconds * window.timeScale *
+                    prediction::kFramesPerSecond <=
+                prediction::kMaxFrames + 1e-12,
+            -1, "fallback window exceeded the frame budget");
+  }
+
+  // An unusable time warp is sanitized rather than propagated.
+  for (double warp : {0.0, -3.0, nan}) {
+    auto window = prediction::playerWindow(0.0, 1.0, 0.6, warp, 1.001);
+    require(window.valid && window.timeScale == 1.0, -1,
+            "invalid time warp was not sanitized");
+  }
+
+  // The shared clock reading used by both players and the camera must land on
+  // the same instant, and a clock that has not advanced yields no window.
+  auto stalled = prediction::playerWindow(1.0, 1.01, 0.6, 1.0, 1.01);
+  require(stalled.valid && stalled.seconds == 0.0 && stalled.end == 1.01, -1,
+          "stalled clock advanced time");
+  auto invalid = prediction::playerWindow(1.0, 1.01, 0.6, 1.0, nan);
+  require(!invalid.valid, -1, "non-finite clock was accepted");
+}
+
 // The ordered, in-window queue the game hands over each frame takes the
 // allocation-free path. It must behave exactly like the filter-and-sort path,
 // including ties, boundary timestamps, and rejected timestamps.
@@ -405,6 +466,7 @@ static int runRange(int begin, int end) {
 int main() {
   auto started = std::chrono::steady_clock::now();
   targetedCases();
+  playerWindowCases();
   orderedFastPathCases();
   scratchReuseCases();
   int count = runRange(0, 1000);

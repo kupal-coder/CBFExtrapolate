@@ -48,25 +48,36 @@ void flipGravityInner(PlayerObject *player, bool gravity) {
 }
 
 void flipGravity(PlayerObject *player, bool gravity) {
-  if (player->m_isUpsideDown == gravity)
+  if (!player || player->m_isUpsideDown == gravity)
     return;
 
-  auto &gameState = GJBaseGameLayer::get()->m_gameState;
-
   flipGravityInner(player, gravity);
-  if (Bot::get()->trajectory().isFakePlayer(player) && !gameState.m_unkBool31 &&
-      gameState.m_isDualMode &&
-      !GJBaseGameLayer::get()->m_levelSettings->m_twoPlayerMode) {
-    auto p1 = player;
-    auto p2 = Bot::get()->trajectory().getOtherPlayer(player);
-    if (!(p1->m_isShip == p2->m_isShip && p1->m_isBall == p2->m_isBall &&
-          p1->m_isBird == p2->m_isBird && p1->m_isSpider == p2->m_isSpider &&
-          p1->m_isRobot == p2->m_isRobot && p1->m_isSwing == p2->m_isSwing)) {
-      return;
-    }
 
-    flipGravityInner(p2, !gravity);
-  }
+  // The layer, its settings, and the other fake player are all optional here:
+  // gravity can flip while a level is loading or after the fake players were
+  // cleaned up, and this used to dereference them unconditionally.
+  auto layer = GJBaseGameLayer::get();
+  if (!layer || !layer->m_levelSettings ||
+      !Bot::get()->trajectory().isFakePlayer(player))
+    return;
+  auto &gameState = layer->m_gameState;
+  if (gameState.m_unkBool31 || !gameState.m_isDualMode ||
+      layer->m_levelSettings->m_twoPlayerMode)
+    return;
+
+  auto other = Bot::get()->trajectory().getOtherPlayer(player);
+  if (!other || other == player)
+    return;
+  // A single-player-style dual setup only mirrors gravity while both players
+  // are in the same mode.
+  if (player->m_isShip != other->m_isShip || player->m_isBall != other->m_isBall ||
+      player->m_isBird != other->m_isBird ||
+      player->m_isSpider != other->m_isSpider ||
+      player->m_isRobot != other->m_isRobot ||
+      player->m_isSwing != other->m_isSwing)
+    return;
+
+  flipGravityInner(other, !gravity);
 }
 
 void propellPlayer(PlayerObject *player, float force, bool, int) {

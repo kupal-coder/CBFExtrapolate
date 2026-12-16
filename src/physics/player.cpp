@@ -196,7 +196,7 @@ void stopDashing(PlayerObject *player) {
 }
 
 void ringJump(PlayerObject *player, RingObject *ring) {
-  if (player->m_isDead)
+  if (!player || player->m_isDead)
     return;
   if (!ring)
     return;
@@ -245,7 +245,11 @@ void ringJump(PlayerObject *player, RingObject *ring) {
     player->m_touchedRing = true;
   }
 
-  player->m_touchingRings->removeObject(ring, true);
+  // The fake player's ring array is mirrored from the real one every frame, so
+  // it can be missing even on a player that is touching a ring.
+  if (player->m_touchingRings) {
+    player->m_touchingRings->removeObject(ring, true);
+  }
   if (!isCustomOrTeleportRing) {
     player->m_padRingRelated = true;
   }
@@ -259,7 +263,9 @@ void ringJump(PlayerObject *player, RingObject *ring) {
 
   if (ring->m_objectType == GameObjectType::TeleportOrb) {
     // TODO: RE teleportPlayer (we don't want effects)
-    teleportPlayer(player->m_gameLayer, (TeleportPortalObject *)ring, player);
+    if (player->m_gameLayer) {
+      teleportPlayer(player->m_gameLayer, (TeleportPortalObject *)ring, player);
+    }
 
     return; // initially this jumps to an effect playing label, but we
             // don't want that

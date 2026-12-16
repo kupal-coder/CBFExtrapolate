@@ -50,19 +50,13 @@ static void extrapolateReleaseButton(PlayerObject *player,
   player->releaseButton(button);
 }
 
+// Timing of the real player's physics ticks, used to size the prediction
+// window. Only the fields the window derivation needs are kept.
 struct PlayerState {
-  CCPoint lastPos = {0, 0};
-  CCPoint lastVel = {0, 0};
-  CCPoint prevVel = {0, 0};
-  float lastRot = 0;
   double lastTime = 0;
   double prevTime = 0;
   float lastDt = 0;
-  int lastSteps = 0;
   int steps = 0;
-  double prog = 0;
-  double tickTime = 0;
-  bool isDead = false;
 };
 
 static void syncFakePlayer(PlayerObject *fake, PlayerObject *real) {
@@ -130,11 +124,17 @@ static void syncFakePlayer(PlayerObject *fake, PlayerObject *real) {
   fake->m_collidedLeftMaxX = real->m_collidedLeftMaxX;
   fake->m_collidedRightMinX = real->m_collidedRightMinX;
 
+  // Mirrored every frame: the simulation removes rings it consumes, so a stale
+  // entry (or a stale array when the real player has none) would make the fake
+  // player skip a ring or touch one it already used.
   fake->m_touchedRings = real->m_touchedRings;
-  if (fake->m_touchingRings && real->m_touchingRings) {
+  if (fake->m_touchingRings && fake->m_touchingRings != real->m_touchingRings) {
     fake->m_touchingRings->removeAllObjects();
-    for (unsigned int i = 0; i < real->m_touchingRings->count(); i++) {
-      fake->m_touchingRings->addObject(real->m_touchingRings->objectAtIndex(i));
+    if (real->m_touchingRings) {
+      for (unsigned int i = 0; i < real->m_touchingRings->count(); i++) {
+        fake->m_touchingRings->addObject(
+            real->m_touchingRings->objectAtIndex(i));
+      }
     }
   }
   fake->m_touchedRing = real->m_touchedRing;
@@ -216,6 +216,12 @@ static void cleanUpFakePlayer(PlayerObject *&player) {
     Bot::get()->trajectory().unsafeInner()->m_fakePlayer2 = nullptr;
   }
 
+  // The fake player was added as a child of the layer; dropping the reference
+  // without detaching it would leave an orphaned node behind (and would let the
+  // layer tear down a node this function still had a reference to).
+  if (player->getParent()) {
+    player->removeFromParent();
+  }
   player->release();
   player = nullptr;
 }
@@ -497,31 +503,13 @@ class $modify(MyBGL, GJBaseGameLayer) {
   }
 
   void update(float dt) override {
-    auto playLayer = geode::cast::typeinfo_cast<PlayLayer *>(this);
-    bool isPlatformer = (m_player1 && m_player1->m_isPlatformer) ||
-                        (m_player2 && m_player2->m_isPlatformer);
-    if (g_softToggle || !playLayer || isPlatformer) {
-      GJBaseGameLayer::update(dt);
-      return;
-    }
-
+    // Reset even on frames that bypass prediction (soft toggle or platformer
+    // mode): MyPlayer::update only treats a zero count as "first tick of this
+    // frame", so a stale count would drop the next prevTime.
     m_fields->p1.steps = 0;
     m_fields->p2.steps = 0;
 
     GJBaseGameLayer::update(dt);
-
-    for (int i = 0; i < 2; ++i) {
-      auto &state = (i == 0) ? m_fields->p1 : m_fields->p2;
-      auto player = (i == 0) ? m_player1 : m_player2;
-      if (player) {
-        if (state.steps > 0) {
-          state.tickTime = state.lastDt;
-          state.lastSteps = state.steps;
-        } else {
-          state.lastSteps = 0;
-        }
-      }
-    }
   }
 
   PlayerObject *createFakePlayer(bool isPlayer2) {
@@ -710,8 +698,6 @@ class $modify(MyBGL, GJBaseGameLayer) {
             double tCurrent, double timeScale) {
           g_extrapolating = true;
 
-          state.isDead = false;
-
           auto updatePlayerSubstepped = [&](double dtFrames) {
             if (!std::isfinite(dtFrames) || dtFrames <= 0.0)
               return;
@@ -795,21 +781,18 @@ class $modify(MyBGL, GJBaseGameLayer) {
           g_extrapolating = false;
         };
 
+    // One clock reading per rendered frame: both players and the camera must be
+    // extrapolated to the same instant to stay visually in sync.
+    const double tCurrent = getCurrentTimestamp();
+
     if (hasP1 && m_fields->m_fakePlayer1) {
       auto &state = m_fields->p1;
       if (state.lastTime != 0 && !dead) {
-        double tCurrent = getCurrentTimestamp();
-        double timeScale = m_gameState.m_timeWarp;
-        if (state.prevTime > 0.0001 && state.lastTime > state.prevTime &&
-            state.lastDt > 0.0001f) {
-          double diff = state.lastTime - state.prevTime;
-          if (diff > 0.001) {
-            timeScale = (state.lastDt / 60.0f) / diff;
-          }
-        }
-        auto window = prediction::makeWindow(state.lastTime, tCurrent, timeScale);
-        timeScale = window.timeScale;
-        double tCurrentClamped = window.end;
+        auto window = prediction::playerWindow(
+            state.prevTime, state.lastTime, state.lastDt,
+            m_gameState.m_timeWarp, tCurrent);
+        const double timeScale = window.timeScale;
+        const double tCurrentClamped = window.end;
 
         if (window.valid) {
           auto &pendingClicks = m_fields->m_pendingClicks1;
@@ -851,18 +834,11 @@ class $modify(MyBGL, GJBaseGameLayer) {
     if (hasP2 && m_fields->m_fakePlayer2 && m_gameState.m_isDualMode) {
       auto &state = m_fields->p2;
       if (state.lastTime != 0 && !dead) {
-        double tCurrent = getCurrentTimestamp();
-        double timeScale = m_gameState.m_timeWarp;
-        if (state.prevTime > 0.0001 && state.lastTime > state.prevTime &&
-            state.lastDt > 0.0001f) {
-          double diff = state.lastTime - state.prevTime;
-          if (diff > 0.001) {
-            timeScale = (state.lastDt / 60.0f) / diff;
-          }
-        }
-        auto window = prediction::makeWindow(state.lastTime, tCurrent, timeScale);
-        timeScale = window.timeScale;
-        double tCurrentClamped = window.end;
+        auto window = prediction::playerWindow(
+            state.prevTime, state.lastTime, state.lastDt,
+            m_gameState.m_timeWarp, tCurrent);
+        const double timeScale = window.timeScale;
+        const double tCurrentClamped = window.end;
 
         if (window.valid) {
           auto &pendingClicks = m_fields->m_pendingClicks2;
@@ -905,20 +881,12 @@ class $modify(MyBGL, GJBaseGameLayer) {
     CameraState camState;
 
     if (hasObj && !dead && hasP1 && m_fields->p1.lastTime != 0) {
-      double tCurrent = getCurrentTimestamp();
-      double timeScale = m_gameState.m_timeWarp;
-      if (m_fields->p1.prevTime > 0.0001 &&
-          m_fields->p1.lastTime > m_fields->p1.prevTime &&
-          m_fields->p1.lastDt > 0.0001f) {
-        double diff = m_fields->p1.lastTime - m_fields->p1.prevTime;
-        if (diff > 0.001) {
-          timeScale = (m_fields->p1.lastDt / 60.0f) / diff;
-        }
-      }
-      auto window = prediction::makeWindow(m_fields->p1.lastTime, tCurrent,
-                                           timeScale);
-      timeScale = window.timeScale;
-      double dtSeconds = window.seconds;
+      auto window =
+          prediction::playerWindow(m_fields->p1.prevTime, m_fields->p1.lastTime,
+                                   m_fields->p1.lastDt, m_gameState.m_timeWarp,
+                                   tCurrent);
+      const double timeScale = window.timeScale;
+      const double dtSeconds = window.seconds;
 
       if (window.valid) {
         camState = saveCameraState();
@@ -1141,33 +1109,26 @@ class $modify(MyPlayer, PlayerObject) {
       myGL = static_cast<MyBGL *>(gameLayer);
     }
 
+    // Anything that is not one of the layer's two players (another mod's
+    // PlayerObject, for instance) must not be mistaken for player 2 and
+    // overwrite its timing.
     PlayerState *state = nullptr;
     if (myGL) {
-      bool isP1 = (this == gameLayer->m_player1);
-      state = &(isP1 ? myGL->m_fields->p1 : myGL->m_fields->p2);
+      if (this == gameLayer->m_player1)
+        state = &myGL->m_fields->p1;
+      else if (this == gameLayer->m_player2)
+        state = &myGL->m_fields->p2;
     }
 
-    CCPoint posBefore = this->getPosition();
-    float rotBefore = this->getRotation();
-    CCPoint velBefore = CCPoint(static_cast<float>(this->getCurrentXVelocity()),
-                                static_cast<float>(this->m_yVelocity));
-
-    if (state) {
-      if (state->steps == 0) {
-        state->prevTime = state->lastTime;
-        state->lastPos = posBefore;
-        state->prevVel = velBefore;
-        state->lastRot = rotBefore;
-        state->lastDt = 0;
-      }
+    if (state && state->steps == 0) {
+      state->prevTime = state->lastTime;
+      state->lastDt = 0;
     }
 
     PlayerObject::update(dt);
 
     if (state) {
       state->lastTime = getCurrentTimestamp();
-      state->lastVel = CCPoint(static_cast<float>(this->getCurrentXVelocity()),
-                               static_cast<float>(this->m_yVelocity));
       state->lastDt += dt;
       state->steps++;
     }

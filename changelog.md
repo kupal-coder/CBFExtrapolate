@@ -6,6 +6,13 @@
 - Restoring the scene now skips nodes that rendering did not touch, and nodes are no longer cast to `CCRGBAProtocol` twice.
 - Removed unused player-rect queries and hoisted invariant lookups out of the per-object collision loop.
 - Added a prediction-path micro-benchmark (`tests/benchmark.sh`) and regression tests for the ordered-input and reused-scratch paths.
+- Fixed player 2's extrapolation being corrupted by any other `PlayerObject` the layer updates: only the layer's own two players feed the timing state now.
+- Fixed stale step counts after a frame that bypassed prediction (soft toggle, platformer mode), which dropped the next `prevTime` and skewed the time-scale estimate.
+- Fixed both players and the camera being extrapolated from three separate clock readings within one frame; a single reading is shared and the time-scale/window math lives in one tested helper.
+- Fixed fake players being released without being detached from the layer, which left an orphaned child node behind.
+- Fixed the fake player's ring array going stale (or missing) when the real player has no touching rings, and `ringJump` no longer dereferences a missing array or a missing game layer.
+- Fixed unconditional dereferences in `phys::flipGravity` (missing game layer, level settings, or the other fake player).
+- Fixed `timestamp.hpp` failing to link on platforms without a dedicated clock, and made a failed performance-counter query fall back instead of dividing by zero.
 
 # 2.3.6
 - Fixed some levels not working correctly
