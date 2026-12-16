@@ -1,3 +1,9 @@
+# 2.3.8
+- Fixed the teleport path writing through a fabricated `PlayerObject*` (the layer's variance table plus an offset) when a teleport arrived without a player: prediction could corrupt unrelated layer memory. A teleport without a player now does nothing.
+- Fixed `getGroup` reading the level's group table with `std::vector::at`, which threw out of the render hook (and terminated the game) for a group id the table does not have; it now reports no group instead. A missing group dictionary is tolerated, and the teleport caller no longer dereferences a missing group.
+- Fixed `flipGravity` dereferencing all four collision logs of the player that flipped. The render path already treats them as optional for both players, so clearing them is now guarded the same way.
+- Fixed the middleground's own camera state (position, scale, rotation, ground offset and show flags) being left at the extrapolated values after rendering while its sprites were restored. It is snapshotted and restored with the same identity check as the ground layers.
+
 # 2.3.7
 - Optimized the render path: the scene snapshot no longer allocates per node, so the worst-case snapshot walk is roughly 9x cheaper.
 - Snapshot records and queued inputs are reused between frames instead of being allocated every frame.

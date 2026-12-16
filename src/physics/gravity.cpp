@@ -8,6 +8,22 @@
 using namespace geode::prelude;
 
 namespace phys {
+namespace {
+// A player is not guaranteed to own all four collision logs (the render path
+// guards the same arrays for both players), and flipGravity runs for whichever
+// player flipped.
+void clearCollisionLogs(PlayerObject *player) {
+  if (player->m_collisionLogTop)
+    player->m_collisionLogTop->removeAllObjects();
+  if (player->m_collisionLogBottom)
+    player->m_collisionLogBottom->removeAllObjects();
+  if (player->m_collisionLogLeft)
+    player->m_collisionLogLeft->removeAllObjects();
+  if (player->m_collisionLogRight)
+    player->m_collisionLogRight->removeAllObjects();
+}
+} // namespace
+
 void flipGravityInner(PlayerObject *player, bool gravity) {
   bool ignoreUpsideDown =
       player->m_isDart && Bot::get()->replaySystem().m_maintainGravity;
@@ -24,10 +40,7 @@ void flipGravityInner(PlayerObject *player, bool gravity) {
     player->m_slopeFlipGravityRelated = !player->m_slopeFlipGravityRelated;
   }
 
-  player->m_collisionLogTop->removeAllObjects();
-  player->m_collisionLogBottom->removeAllObjects();
-  player->m_collisionLogLeft->removeAllObjects();
-  player->m_collisionLogRight->removeAllObjects();
+  clearCollisionLogs(player);
 
   player->m_unk50C = -1;
   player->m_unk510 = -1;

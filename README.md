@@ -65,7 +65,9 @@ frame instead of attempting a partial prediction; it tries again next frame.
 - Prediction is bypassed while paused, flipping, or in platformer mode, or
   when the scene, object layer, or level settings are unavailable. The soft
   toggle also bypasses it. Null spawn-object collections, missing ring sprites,
-  and invalid collision-array bounds are guarded in the prediction path.
+  missing collision logs, invalid collision-array bounds, group ids outside the
+  level's group table, and teleports without a player are all guarded in the
+  prediction path.
 
 The test suite simulates timestamp intervals from **5 to 10,000 FPS**, several
 normal and extreme time scales, small resource budgets, 4,096-node depth,

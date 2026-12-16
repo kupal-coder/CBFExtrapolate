@@ -8,6 +8,7 @@
 #include "trajectory/trajectory.hpp"
 #include <Geode/Geode.hpp>
 #include <Geode/binding/DashRingObject.hpp>
+#include <Geode/binding/GJMGLayer.hpp>
 #include <Geode/binding/GameManager.hpp>
 #include <Geode/binding/LevelSettingsObject.hpp>
 #include <Geode/binding/PauseLayer.hpp>
@@ -306,6 +307,56 @@ class $modify(MyBGL, GJBaseGameLayer) {
     bool cameraRotated;
   };
 
+  // The middleground exposes the same camera-driven state as the ground layers
+  // (its sprites are restored through the snapshot, but the offsets and the
+  // show flags live on the layer itself). Saving them keeps the layer's own
+  // state consistent with the sprites the camera moved.
+  struct MiddlegroundState {
+    cocos2d::CCPoint position;
+    float scaleX;
+    float scaleY;
+    float rotation;
+    float offset;
+    float unk;
+    bool showGround;
+    bool showGround1;
+    bool showGround2;
+    bool cameraRotated;
+  };
+
+  MiddlegroundState saveMiddlegroundState(GJMGLayer *ground) {
+    MiddlegroundState state = {};
+    if (ground) {
+      state.position = ground->getPosition();
+      state.scaleX = ground->getScaleX();
+      state.scaleY = ground->getScaleY();
+      state.rotation = ground->getRotation();
+      state.offset = ground->m_ground2Offset;
+      state.unk = ground->m_unk1c4;
+      state.showGround = ground->m_showGround;
+      state.showGround1 = ground->m_showGround1;
+      state.showGround2 = ground->m_showGround2;
+      state.cameraRotated = ground->m_cameraRotated;
+    }
+    return state;
+  }
+
+  void restoreMiddlegroundState(GJMGLayer *ground,
+                                const MiddlegroundState &state) {
+    if (ground) {
+      ground->setPosition(state.position);
+      ground->setScaleX(state.scaleX);
+      ground->setScaleY(state.scaleY);
+      ground->setRotation(state.rotation);
+      ground->m_ground2Offset = state.offset;
+      ground->m_unk1c4 = state.unk;
+      ground->m_showGround = state.showGround;
+      ground->m_showGround1 = state.showGround1;
+      ground->m_showGround2 = state.showGround2;
+      ground->m_cameraRotated = state.cameraRotated;
+    }
+  }
+
   GroundState saveGroundState(GJGroundLayer *ground) {
     GroundState state = {0};
     if (ground) {
@@ -560,6 +611,7 @@ class $modify(MyBGL, GJBaseGameLayer) {
     geode::Ref<GJGroundLayer> originalGround1(m_groundLayer);
     geode::Ref<GJGroundLayer> originalGround2(m_groundLayer2);
     geode::Ref<cocos2d::CCNode> originalBackground(m_background);
+    geode::Ref<GJMGLayer> originalMiddleground(m_middleground);
     geode::Ref<cocos2d::CCNode> originalInShader(m_inShaderObjectLayer);
     geode::Ref<cocos2d::CCNode> originalAboveShader(m_aboveShaderObjectLayer);
 
@@ -620,6 +672,7 @@ class $modify(MyBGL, GJBaseGameLayer) {
     float origObjScaleY = m_objectLayer ? m_objectLayer->getScaleY() : 1.f;
     GroundState groundState1 = saveGroundState(m_groundLayer);
     GroundState groundState2 = saveGroundState(m_groundLayer2);
+    MiddlegroundState middlegroundState = saveMiddlegroundState(m_middleground);
 
     auto &savedGroundChildren1 = m_fields->m_savedNodes1;
     auto &savedGroundChildren2 = m_fields->m_savedNodes2;
@@ -937,6 +990,8 @@ class $modify(MyBGL, GJBaseGameLayer) {
         restoreGroundState(m_groundLayer, groundState1);
       if (m_groundLayer2 == originalGround2.data())
         restoreGroundState(m_groundLayer2, groundState2);
+      if (m_middleground && m_middleground == originalMiddleground.data())
+        restoreMiddlegroundState(m_middleground, middlegroundState);
 
       restoreNodePositions(savedGroundChildren1);
       restoreNodePositions(savedGroundChildren2);

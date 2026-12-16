@@ -3,20 +3,33 @@
 
 #include <Geode/Geode.hpp>
 
+#include <cstddef>
+
 namespace phys {
 cocos2d::CCArray *getGroup(GJBaseGameLayer *pl, int groupID) {
   // i'm too lazy to wait for geode to merge a bindings commit so yea
 
+  if (!pl)
+    return nullptr;
   if (groupID < 0)
     groupID = 0;
   if (groupID > 9999)
     groupID = 9999;
 
-  cocos2d::CCArray *group = pl->m_groups.at(groupID);
+  // m_groups is a std::vector sized by the level. at() throws for an id the
+  // table does not have, and this runs from a render hook with nothing above it
+  // to catch the exception, so an unknown group would terminate the game.
+  if (static_cast<std::size_t>(groupID) >= pl->m_groups.size())
+    return nullptr;
+
+  cocos2d::CCArray *group = pl->m_groups[groupID];
   if (!group) {
     group = cocos2d::CCArray::create();
-    pl->m_groupDict->setObject(group, groupID);
-    pl->m_groups.at(groupID) = group;
+    if (!group)
+      return nullptr;
+    if (pl->m_groupDict)
+      pl->m_groupDict->setObject(group, groupID);
+    pl->m_groups[groupID] = group;
   }
 
   return group;
@@ -67,10 +80,13 @@ float redirectPlayerForce(PlayerObject *player, float force,
 // this function is a nightmare
 void teleportPlayer(GJBaseGameLayer *pl, TeleportPortalObject *object,
                     PlayerObject *player) {
-  if (!player) {
-    player = reinterpret_cast<PlayerObject *>(
-        reinterpret_cast<uintptr_t>(pl->m_varianceValues.data()) + 0xe5);
-  }
+  // A missing player used to be replaced with a pointer built out of the
+  // layer's variance table (m_varianceValues.data() + 0xe5), so every write
+  // below landed in unrelated layer memory. A teleport with no player simply
+  // has nothing to move.
+  if (!pl || !object || !player)
+    return;
+
   player->m_wasTeleported = true;
 
   if (object->m_orangePortal) {
@@ -85,7 +101,7 @@ void teleportPlayer(GJBaseGameLayer *pl, TeleportPortalObject *object,
     int targetGroupID = object->m_targetGroupID;
     if (targetGroupID > 0) {
       cocos2d::CCArray *group = getGroup(pl, targetGroupID);
-      int groupLength = group->count();
+      int groupLength = group ? static_cast<int>(group->count()) : 0;
 
       float someFloat;
 
