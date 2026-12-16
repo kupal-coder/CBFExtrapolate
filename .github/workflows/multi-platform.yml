@@ -57,9 +57,14 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           errors=""
           if [ -f build/build.ninja ]; then
-            errors=$(cmake --build build --config Release --parallel 2>&1 \
-              | grep -iE "error:|undefined|fatal error|not found|No such file|no such file" \
-              | head -8)
+            log=$(cmake --build build --config Release --parallel 2>&1)
+            if echo "$log" | grep -q "Undefined symbols"; then
+              errors=$(echo "$log" | grep -A10 "Undefined symbols" | head -10)
+            else
+              errors=$(echo "$log" \
+                | grep -iE "error:|fatal error|not found|No such file" | head -8)
+            fi
+            errors=$(echo "$errors" | c++filt | cut -c1-900)
           fi
           if [ -z "$errors" ] && [ -f build/CMakeFiles/CMakeConfigureLog.yaml ]; then
             errors=$(grep -iE "error|failed|not found" \

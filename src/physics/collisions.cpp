@@ -95,7 +95,12 @@ int checkPlayerCollisions(GJBaseGameLayer *gameLayer, PlayerObject *player) {
       auto playerPosition = player->getPosition();
       player->setPosition({-1.0842022e-19, playerPosition.x});
       player->hitGround(nullptr, true);
+#ifndef GEODE_IS_IOS
+      // PlayerObject::updateCollide is only bound for Windows and macOS in the
+      // 2.2091 bindings. This function is not called on any platform yet, but
+      // the reference alone would leave the iOS build without that symbol.
       player->updateCollide(PlayerCollisionDirection::Top, nullptr);
+#endif
       player->m_isOnGround2 = false;
       return 0;
     }

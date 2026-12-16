@@ -1,6 +1,7 @@
 # 2.3.9
 - Added second-player extrapolation for two-player-mode levels: the second player is predicted whenever the game actually has two live players (a dual-mode segment, or a two-player level) instead of only when the game state reports dual mode. A fake second player is only created and linked while it can be used.
 - Fixed the second player's prediction nearly freezing for a frame when a dual-mode segment starts after an earlier one (or after any long gap). Its recorded tick spacing then spans the part of the level where it was not simulating, which implied a near-zero time scale; a spacing longer than 0.25 s now falls back to the level's time warp. Covered by new regression cases.
+- Fixed the iOS build failing to link. The camera-tween advance and a dormant collision helper referenced functions that the 2.2091 bindings only define for Windows and macOS (`GJGameState::updateTweenActions`, `PlayerObject::updateCollide`); iOS now extrapolates the camera from the current tween values. The iOS job also builds on the current macOS image, and a failing build republishes its first errors as check annotations.
 - Fixed `phys::startDashing` dereferencing a missing player or dash ring, which arrive as hook arguments, and `phys::stopDashing` dereferencing a missing player. Both now match `ringJump`'s guards.
 
 # 2.3.8

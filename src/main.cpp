@@ -954,9 +954,15 @@ class $modify(MyBGL, GJBaseGameLayer) {
         double warpedDt = dtSeconds * timeScale;
         float dtFloat = static_cast<float>(warpedDt);
 
+#ifndef GEODE_IS_IOS
         // Only camera-related tweens may be advanced during prediction. The
         // map is filtered in place: origGameState above keeps the original
         // entries, so building a second map here per frame is unnecessary.
+        //
+        // Neither GJGameState::updateTweenActions nor GJValueTween::step has an
+        // iOS definition in the 2.2091 bindings, so the iOS build predicts the
+        // camera from the current tween values and leaves the map alone. The
+        // restore above puts the map back on every platform either way.
         auto &tweens = m_gameState.m_tweenActions;
         for (auto it = tweens.begin(); it != tweens.end();) {
           const int actionID = it->first;
@@ -971,6 +977,7 @@ class $modify(MyBGL, GJBaseGameLayer) {
         }
 
         m_gameState.updateTweenActions(dtFloat);
+#endif
 
         g_extrapolating = true;
         this->updateCamera(dtFloat);
