@@ -36,16 +36,58 @@ inline Window makeWindow(double last, double now, double timeScale) {
     end = last;
   return {end, end - last, timeScale, true};
 }
+namespace detail {
+// True when every command is usable as-is: a finite timestamp inside the open
+// interval (start, end] and in non-decreasing order, which is what the game's
+// own button queue provides. Ties keep their original order, matching the
+// stable sort used by the general path.
+template <typename Command>
+bool orderedWithinWindow(const std::vector<Command> &commands, double start,
+                         double end) {
+  double previous = start;
+  for (const auto &cmd : commands) {
+    const double timestamp = cmd.m_timestamp;
+    if (!std::isfinite(timestamp) || timestamp <= start || timestamp > end ||
+        timestamp < previous)
+      return false;
+    previous = timestamp;
+  }
+  return true;
+}
+
+// Advances through commands that are already filtered and ordered.
+template <typename Command, typename Advance, typename Apply>
+void runOrdered(const std::vector<Command> &commands, double start, double end,
+                double timeScale, Advance &advance, Apply &apply) {
+  double current = start;
+  for (const auto &cmd : commands) {
+    if (cmd.m_timestamp > current)
+      advance((cmd.m_timestamp - current) * timeScale * kFramesPerSecond);
+    current = cmd.m_timestamp;
+    apply(cmd);
+  }
+  if (end > current)
+    advance((end - current) * timeScale * kFramesPerSecond);
+}
+} // namespace detail
 
 // Commands at the same timestamp are all applied in their original order.
 // Invalid timestamps are discarded before sorting so the comparator remains a
 // strict weak ordering. The interval is open at start and closed at end.
+// An ordered, already-filtered queue (the common case, since the game hands
+// over its button queue in timestamp order) is consumed without copying or
+// sorting it, which keeps the per-frame path allocation-free.
 template <typename Command, typename Advance, typename Apply>
 void runTimeline(const std::vector<Command> &commands, double start, double end,
                  double timeScale, bool quantize, Advance advance, Apply apply) {
   if (!std::isfinite(start) || !std::isfinite(end) || end < start ||
       !std::isfinite(timeScale) || timeScale <= 0.0)
     return;
+
+  if (!quantize && detail::orderedWithinWindow(commands, start, end)) {
+    detail::runOrdered(commands, start, end, timeScale, advance, apply);
+    return;
+  }
 
   std::vector<Command> sorted;
   sorted.reserve(commands.size());
@@ -66,14 +108,6 @@ void runTimeline(const std::vector<Command> &commands, double start, double end,
                    [](const Command &a, const Command &b) {
                      return a.m_timestamp < b.m_timestamp;
                    });
-  double current = start;
-  for (const auto &cmd : sorted) {
-    if (cmd.m_timestamp > current)
-      advance((cmd.m_timestamp - current) * timeScale * kFramesPerSecond);
-    current = cmd.m_timestamp;
-    apply(cmd);
-  }
-  if (end > current)
-    advance((end - current) * timeScale * kFramesPerSecond);
+  detail::runOrdered(sorted, start, end, timeScale, advance, apply);
 }
 } // namespace prediction

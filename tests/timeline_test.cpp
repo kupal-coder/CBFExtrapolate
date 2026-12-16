@@ -247,6 +247,151 @@ static void targetedCases() {
   require(calls == 0, -1, "reversed timeline executed callbacks");
 }
 
+// The ordered, in-window queue the game hands over each frame takes the
+// allocation-free path. It must behave exactly like the filter-and-sort path,
+// including ties, boundary timestamps, and rejected timestamps.
+static void orderedFastPathCases() {
+  const double start = 1.0;
+  const double end = 1.012;
+  std::vector<Command> ordered = {{1.002, 1}, {1.004, 2}, {1.004, 3},
+                                  {1.006, 4}, {1.012, 5}};
+  // Prepend a timestamp the interval must reject: this forces the copy and
+  // sort path for the same commands.
+  std::vector<Command> unfiltered = ordered;
+  unfiltered.insert(unfiltered.begin(), {start - 0.001, 99});
+
+  for (bool quantize : {false, true}) {
+    std::vector<int> fastEvents;
+    std::vector<double> fastWhen;
+    double fastFrames = 0;
+    prediction::runTimeline(ordered, start, end, 1, quantize,
+                            [&](double dt) { fastFrames += dt; },
+                            [&](const Command &cmd) {
+                              fastEvents.push_back(cmd.id);
+                              fastWhen.push_back(fastFrames);
+                            });
+    std::vector<int> slowEvents;
+    std::vector<double> slowWhen;
+    double slowFrames = 0;
+    prediction::runTimeline(unfiltered, start, end, 1, quantize,
+                            [&](double dt) { slowFrames += dt; },
+                            [&](const Command &cmd) {
+                              slowEvents.push_back(cmd.id);
+                              slowWhen.push_back(slowFrames);
+                            });
+    require(fastEvents == slowEvents, -1, "ordered path changed event order");
+    require(near(fastFrames, slowFrames), -1,
+            "ordered path simulated a different amount of time");
+    require(fastEvents.size() == ordered.size(), -1,
+            "ordered path dropped an in-window command");
+    for (std::size_t i = 0; i < fastWhen.size(); ++i)
+      require(near(fastWhen[i], slowWhen[i]), -1,
+              "ordered path applied an event at the wrong time");
+    require(near(fastFrames, 0.72), -1, "ordered path lost time");
+  }
+
+  // Same timestamp: the fast path keeps the original order (stable sort).
+  std::vector<Command> ties = {{1.004, 7}, {1.004, 8}, {1.004, 9}};
+  std::vector<int> tieEvents;
+  prediction::runTimeline(ties, start, end, 1, false, [](double) {},
+                          [&](const Command &cmd) { tieEvents.push_back(cmd.id); });
+  require(tieEvents == std::vector<int>({7, 8, 9}), -1,
+          "ordered path reordered simultaneous commands");
+
+  // A descending queue is not ordered, so it must fall back to sorting.
+  std::vector<Command> reversed = {{1.010, 3}, {1.006, 2}, {1.002, 1}};
+  std::vector<int> reversedEvents;
+  double reversedFrames = 0;
+  prediction::runTimeline(reversed, start, end, 1, false,
+                          [&](double dt) { reversedFrames += dt; },
+                          [&](const Command &cmd) { reversedEvents.push_back(cmd.id); });
+  require(reversedEvents == std::vector<int>({1, 2, 3}), -1,
+          "unordered queue was not sorted");
+  require(near(reversedFrames, 0.72), -1, "unordered queue lost time");
+}
+
+// The traversal buffers are reused between walks, so a rejected walk must not
+// leave state behind for the next one, and nested walks must stay independent.
+static void scratchReuseCases() {
+  std::vector<Node> nodes(32);
+  for (std::size_t i = 1; i < nodes.size(); ++i)
+    nodes[(i - 1) / 3].children.push_back(&nodes[i]);
+
+  std::vector<Node *> first;
+  std::size_t budget = nodes.size();
+  require(walk(&nodes[0], budget, first), -1, "initial walk failed");
+  require(first.size() == nodes.size(), -1, "initial walk missed nodes");
+
+  // Cycle: the walk is rejected after part of the tree has been visited.
+  nodes.back().children.push_back(&nodes[1]);
+  std::vector<Node *> rejected;
+  budget = nodes.size() + 8;
+  require(!walk(&nodes[0], budget, rejected), -1, "cycle was accepted");
+  nodes.back().children.clear();
+
+  std::vector<Node *> again;
+  budget = nodes.size();
+  require(walk(&nodes[0], budget, again), -1, "walk after rejection failed");
+  require(again.size() == first.size(), -1, "walk after rejection saw stale state");
+  std::sort(again.begin(), again.end());
+  std::sort(first.begin(), first.end());
+  require(again == first, -1, "walk after rejection visited different nodes");
+
+  // A zero-budget rejection must not disturb the following walk either.
+  budget = 0;
+  rejected.clear();
+  require(!walk(&nodes[0], budget, rejected), -1, "zero budget was accepted");
+  budget = nodes.size();
+  again.clear();
+  require(walk(&nodes[0], budget, again), -1, "walk after zero budget failed");
+  require(again.size() == nodes.size(), -1,
+          "walk after zero budget visited stale nodes");
+
+  // Nested walk from inside a visitor: both walks stay complete and correct.
+  Node innerRoot;
+  std::vector<Node> inner(8);
+  innerRoot.children.push_back(&inner[0]);
+  for (std::size_t i = 1; i < inner.size(); ++i)
+    inner[i - 1].children.push_back(&inner[i]);
+  const std::size_t innerNodeCount = inner.size() + 1;
+
+  auto countNodes = [](Node *root) {
+    std::size_t localBudget = prediction::kMaxSnapshotNodes;
+    std::vector<Node *> visited;
+    if (!prediction::walkTree(
+            root, localBudget,
+            [](Node *node, auto enqueue) {
+              for (auto child : node->children)
+                if (!enqueue(child)) return false;
+              return true;
+            },
+            [&](Node *node) { visited.push_back(node); }))
+      return std::size_t{0};
+    return visited.size();
+  };
+
+  std::vector<Node *> outer;
+  bool nestedComplete = true;
+  budget = nodes.size();
+  require(prediction::walkTree(
+              &nodes[0], budget,
+              [](Node *node, auto enqueue) {
+                for (auto child : node->children)
+                  if (!enqueue(child)) return false;
+                return true;
+              },
+              [&](Node *node) {
+                outer.push_back(node);
+                if (countNodes(&innerRoot) != innerNodeCount)
+                  nestedComplete = false;
+              }),
+          -1, "nested walk rejected");
+  require(outer.size() == nodes.size(), -1, "nested walk lost outer nodes");
+  require(nestedComplete, -1, "nested walk visited incomplete inner trees");
+  require(countNodes(&innerRoot) == innerNodeCount, -1,
+          "walk after nested walk visited stale nodes");
+}
+
 // Recursively split the deterministic case range, exercising every leaf once.
 static int runRange(int begin, int end) {
   if (end - begin == 1) {
@@ -260,6 +405,8 @@ static int runRange(int begin, int end) {
 int main() {
   auto started = std::chrono::steady_clock::now();
   targetedCases();
+  orderedFastPathCases();
+  scratchReuseCases();
   int count = runRange(0, 1000);
   auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started);
   std::cout << count << "/1000 timing and safety regression cases passed in "

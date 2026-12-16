@@ -19,6 +19,7 @@
 #include <Geode/modify/RingObject.hpp>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 using namespace geode::prelude;
@@ -336,6 +337,9 @@ class $modify(MyBGL, GJBaseGameLayer) {
   struct SavedNodeState {
     // Keep a node alive until restoration even if rendering removes it.
     geode::Ref<cocos2d::CCNode> node;
+    // Cached on the save pass so restoration does not repeat the RTTI cast for
+    // every snapshotted node; the Ref above keeps it valid.
+    cocos2d::CCRGBAProtocol *rgba;
     cocos2d::CCNode *parent;
     cocos2d::CCPoint position;
     float rotation;
@@ -343,7 +347,6 @@ class $modify(MyBGL, GJBaseGameLayer) {
     float scaleY;
     bool visible;
     unsigned char opacity;
-    bool hasOpacity;
   };
 
   bool saveNodePositions(cocos2d::CCNode *root,
@@ -363,11 +366,11 @@ class $modify(MyBGL, GJBaseGameLayer) {
         },
         [&](cocos2d::CCNode *node) {
           auto rgba = dynamic_cast<cocos2d::CCRGBAProtocol *>(node);
-          saved.push_back({node, node->getParent(), node->getPosition(),
+          saved.push_back({node, rgba, node->getParent(), node->getPosition(),
                            node->getRotation(), node->getScaleX(),
                            node->getScaleY(), node->isVisible(),
-                           static_cast<unsigned char>(rgba ? rgba->getOpacity() : 255),
-                           rgba != nullptr});
+                           static_cast<unsigned char>(rgba ? rgba->getOpacity()
+                                                          : 255)});
         });
   }
 
@@ -375,17 +378,32 @@ class $modify(MyBGL, GJBaseGameLayer) {
     for (const auto &state : saved) {
       auto node = state.node.data();
       // Do not modify nodes that were reparented during the render.
-      if (node->getParent() != state.parent)
+      if (!node || node->getParent() != state.parent)
         continue;
-      node->setPosition(state.position);
-      node->setRotation(state.rotation);
-      node->setScaleX(state.scaleX);
-      node->setScaleY(state.scaleY);
-      node->setVisible(state.visible);
-      if (state.hasOpacity) {
-        if (auto rgba = dynamic_cast<cocos2d::CCRGBAProtocol *>(node))
-          rgba->setOpacity(state.opacity);
+      // Most snapshotted nodes are untouched by rendering. Skipping the setters
+      // for those keeps them from invalidating their cached transforms.
+      const auto position = node->getPosition();
+      const bool moved =
+          position.x != state.position.x || position.y != state.position.y;
+      const bool rotated = node->getRotation() != state.rotation;
+      const bool scaled =
+          node->getScaleX() != state.scaleX || node->getScaleY() != state.scaleY;
+      const bool toggled = node->isVisible() != state.visible;
+      const bool faded = state.rgba && state.rgba->getOpacity() != state.opacity;
+      if (!(moved || rotated || scaled || toggled || faded))
+        continue;
+      if (moved)
+        node->setPosition(state.position);
+      if (rotated)
+        node->setRotation(state.rotation);
+      if (scaled) {
+        node->setScaleX(state.scaleX);
+        node->setScaleY(state.scaleY);
       }
+      if (toggled)
+        node->setVisible(state.visible);
+      if (faded)
+        state.rgba->setOpacity(state.opacity);
     }
   }
 
@@ -396,6 +414,15 @@ class $modify(MyBGL, GJBaseGameLayer) {
     PlayerObject *m_fakePlayer2 = nullptr;
     bool m_enableSolidCollisions = true;
     double m_teleportYOffset = 0.0;
+
+    // Per-frame scratch reused by visit(). Rebuilding the snapshot and the
+    // pending-input list by clearing them keeps the render path from
+    // allocating (and freeing) these buffers on every frame.
+    std::vector<SavedNodeState> m_savedNodes1;
+    std::vector<SavedNodeState> m_savedNodes2;
+    std::vector<SavedNodeState> m_savedMiddleground;
+    std::vector<PlayerButtonCommand> m_pendingClicks1;
+    std::vector<PlayerButtonCommand> m_pendingClicks2;
 
     ~Fields() {
       cleanUpFakePlayer(m_fakePlayer1);
@@ -549,7 +576,6 @@ class $modify(MyBGL, GJBaseGameLayer) {
     geode::Ref<cocos2d::CCNode> originalAboveShader(m_aboveShaderObjectLayer);
 
     GJGameState origGameState = m_gameState;
-    auto origTweenActions = m_gameState.m_tweenActions;
     auto origCameraOffset = m_gameState.m_cameraOffset;
     auto origCameraZoom = m_gameState.m_cameraZoom;
     auto origCameraAngle = m_gameState.m_cameraAngle;
@@ -600,31 +626,32 @@ class $modify(MyBGL, GJBaseGameLayer) {
     bool simulatedP2 = false;
 
     CCPoint origObj = {0, 0};
-    CCPoint camOff = {0, 0};
     bool hasObj = m_objectLayer != nullptr;
 
     float origObjScaleX = m_objectLayer ? m_objectLayer->getScaleX() : 1.f;
     float origObjScaleY = m_objectLayer ? m_objectLayer->getScaleY() : 1.f;
-    float origP1ScaleX = m_player1 ? m_player1->getScaleX() : 1.f;
-    float origP1ScaleY = m_player1 ? m_player1->getScaleY() : 1.f;
-    float origP2ScaleX = m_player2 ? m_player2->getScaleX() : 1.f;
-    float origP2ScaleY = m_player2 ? m_player2->getScaleY() : 1.f;
-    float origGroundScaleX = m_groundLayer ? m_groundLayer->getScaleX() : 1.f;
-    float origGroundScaleY = m_groundLayer ? m_groundLayer->getScaleY() : 1.f;
-    float origGround2ScaleX =
-        m_groundLayer2 ? m_groundLayer2->getScaleX() : 1.f;
-    float origGround2ScaleY =
-        m_groundLayer2 ? m_groundLayer2->getScaleY() : 1.f;
-    float origGroundX = m_groundLayer ? m_groundLayer->getPositionX() : 0.f;
-    float origGroundY = m_groundLayer ? m_groundLayer->getPositionY() : 0.f;
-    float origGround2X = m_groundLayer2 ? m_groundLayer2->getPositionX() : 0.f;
-    float origGround2Y = m_groundLayer2 ? m_groundLayer2->getPositionY() : 0.f;
     GroundState groundState1 = saveGroundState(m_groundLayer);
     GroundState groundState2 = saveGroundState(m_groundLayer2);
 
-    std::vector<SavedNodeState> savedGroundChildren1;
-    std::vector<SavedNodeState> savedGroundChildren2;
-    std::vector<SavedNodeState> savedMiddleground;
+    auto &savedGroundChildren1 = m_fields->m_savedNodes1;
+    auto &savedGroundChildren2 = m_fields->m_savedNodes2;
+    auto &savedMiddleground = m_fields->m_savedMiddleground;
+    // Reuse last frame's capacity; clear() also drops the refs it held. The
+    // reset runs on every return path below, including the early one.
+    struct SnapshotReset {
+      std::vector<SavedNodeState> *first;
+      std::vector<SavedNodeState> *second;
+      std::vector<SavedNodeState> *third;
+      ~SnapshotReset() {
+        first->clear();
+        second->clear();
+        third->clear();
+      }
+    } snapshotReset{&savedGroundChildren1, &savedGroundChildren2,
+                    &savedMiddleground};
+    savedGroundChildren1.clear();
+    savedGroundChildren2.clear();
+    savedMiddleground.clear();
 
     std::size_t nodesRemaining = prediction::kMaxSnapshotNodes;
     if (!saveNodePositions(m_groundLayer, savedGroundChildren1, nodesRemaining) ||
@@ -637,8 +664,6 @@ class $modify(MyBGL, GJBaseGameLayer) {
     }
 
     float origObjRot = m_objectLayer ? m_objectLayer->getRotation() : 0.f;
-    float origGroundRot = m_groundLayer ? m_groundLayer->getRotation() : 0.f;
-    float origGround2Rot = m_groundLayer2 ? m_groundLayer2->getRotation() : 0.f;
 
     if (hasObj) {
       origObj = m_objectLayer->getPosition();
@@ -677,7 +702,6 @@ class $modify(MyBGL, GJBaseGameLayer) {
       origBgRot = m_background->getRotation();
     }
 
-    float xSign = (hasObj && m_objectLayer->getScaleX() < 0) ? -1 : 1;
     bool dead = m_playerDied;
 
     auto extrapolatePlayer =
@@ -788,12 +812,13 @@ class $modify(MyBGL, GJBaseGameLayer) {
         double tCurrentClamped = window.end;
 
         if (window.valid) {
-          std::vector<PlayerButtonCommand> pendingClicks;
+          auto &pendingClicks = m_fields->m_pendingClicks1;
+          pendingClicks.clear();
           if (hasCBF) {
-            bool isTwoPlayer =
+            const bool isTwoPlayer =
                 m_levelSettings && m_levelSettings->m_twoPlayerMode;
             for (const auto &cmd : m_queuedButtons) {
-              bool isTarget = !cmd.m_isPlayer2 || !isTwoPlayer;
+              const bool isTarget = !cmd.m_isPlayer2 || !isTwoPlayer;
               if (isTarget && cmd.m_timestamp > state.lastTime &&
                   cmd.m_timestamp <= tCurrentClamped) {
                 pendingClicks.push_back(cmd);
@@ -840,12 +865,13 @@ class $modify(MyBGL, GJBaseGameLayer) {
         double tCurrentClamped = window.end;
 
         if (window.valid) {
-          std::vector<PlayerButtonCommand> pendingClicks;
+          auto &pendingClicks = m_fields->m_pendingClicks2;
+          pendingClicks.clear();
           if (hasCBF) {
-            bool isTwoPlayer =
+            const bool isTwoPlayer =
                 m_levelSettings && m_levelSettings->m_twoPlayerMode;
             for (const auto &cmd : m_queuedButtons) {
-              bool isTarget = cmd.m_isPlayer2 || !isTwoPlayer;
+              const bool isTarget = cmd.m_isPlayer2 || !isTwoPlayer;
               if (isTarget && cmd.m_timestamp > state.lastTime &&
                   cmd.m_timestamp <= tCurrentClamped) {
                 pendingClicks.push_back(cmd);
@@ -901,15 +927,21 @@ class $modify(MyBGL, GJBaseGameLayer) {
         double warpedDt = dtSeconds * timeScale;
         float dtFloat = static_cast<float>(warpedDt);
 
-        std::unordered_map<int, GJValueTween> filteredTweens;
-        for (const auto &[actionID, tween] : m_gameState.m_tweenActions) {
-          if (actionID == 1 || actionID == 2 || actionID == 7 ||
+        // Only camera-related tweens may be advanced during prediction. The
+        // map is filtered in place: origGameState above keeps the original
+        // entries, so building a second map here per frame is unnecessary.
+        auto &tweens = m_gameState.m_tweenActions;
+        for (auto it = tweens.begin(); it != tweens.end();) {
+          const int actionID = it->first;
+          const bool isCameraTween =
+              actionID == 1 || actionID == 2 || actionID == 7 ||
               (actionID >= 10 && actionID <= 19) || actionID == 21 ||
-              actionID == 22) {
-            filteredTweens[actionID] = tween;
-          }
+              actionID == 22;
+          if (isCameraTween)
+            ++it;
+          else
+            it = tweens.erase(it);
         }
-        m_gameState.m_tweenActions = filteredTweens;
 
         m_gameState.updateTweenActions(dtFloat);
 
@@ -923,7 +955,9 @@ class $modify(MyBGL, GJBaseGameLayer) {
 
     if (cameraExtrapolated) {
       restoreCameraState(camState);
-      m_gameState = origGameState;
+      // Moving restores the tweens as well, so the frame does not pay for a
+      // second copy of the game state's containers.
+      m_gameState = std::move(origGameState);
 
       if (hasObj && m_objectLayer == originalObjectLayer.data()) {
         m_objectLayer->setPosition(origObj);
@@ -976,9 +1010,9 @@ class $modify(MyBGL, GJBaseGameLayer) {
 
     m_playerDied = origPlayerDied;
 
-    m_gameState.m_tweenActions = origTweenActions;
     m_resetActiveObjects = origResetActiveObjects;
     if (!cameraExtrapolated) {
+      m_gameState.m_tweenActions = std::move(origGameState.m_tweenActions);
       m_gameState.m_cameraOffset = origCameraOffset;
       m_gameState.m_cameraZoom = origCameraZoom;
       m_gameState.m_cameraAngle = origCameraAngle;
@@ -1093,16 +1127,18 @@ class $modify(MyPlayer, PlayerObject) {
       return;
     }
 
-    auto gameLayer = this->m_gameLayer;
-    MyBGL *myGL = nullptr;
-    if (gameLayer && geode::cast::typeinfo_cast<PlayLayer *>(gameLayer)) {
-      myGL = static_cast<MyBGL *>(gameLayer);
-    }
-
+    // Checked before the RTTI cast below: predicted ticks run this hook for the
+    // fake player on every substep and never need the game layer.
     if (isFakePlayer(this)) {
       PlayerObject::update(dt);
       this->m_isDead = false;
       return;
+    }
+
+    auto gameLayer = this->m_gameLayer;
+    MyBGL *myGL = nullptr;
+    if (gameLayer && geode::cast::typeinfo_cast<PlayLayer *>(gameLayer)) {
+      myGL = static_cast<MyBGL *>(gameLayer);
     }
 
     PlayerState *state = nullptr;

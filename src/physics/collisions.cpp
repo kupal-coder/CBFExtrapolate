@@ -328,11 +328,10 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
     return;
 
   CCRect playerRect = player->getObjectRect();
-
-  [[maybe_unused]] float playerMinX = player->getObjectRect().getMinX();
-  [[maybe_unused]] float playerMaxX = player->getObjectRect().getMaxX();
-  [[maybe_unused]] float playerMinY = player->getObjectRect().getMinY();
-  [[maybe_unused]] float playerMaxY = player->getObjectRect().getMaxY();
+  // Loop invariants: both lookups used to run once per object, and the four
+  // player rect queries below were never read by anything.
+  auto &trajectory = Bot::get()->trajectory();
+  const bool fakePlayer = trajectory.isFakePlayer(player);
 
   for (int i = 0; i < objectCount; i++) {
     GameObject *object = objects->at(i);
@@ -352,7 +351,7 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
 
     if (object->m_objectType == GameObjectType::Solid ||
         object->m_objectType == GameObjectType::Breakable) {
-      if (Bot::get()->trajectory().isFakePlayer(player) && !enableSolids) {
+      if (fakePlayer && !enableSolids) {
         continue;
       }
 
@@ -378,7 +377,7 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
 
     if (object->m_objectType == GameObjectType::Hazard ||
         object->m_objectType == GameObjectType::AnimatedHazard) {
-      if (Bot::get()->trajectory().isFakePlayer(player)) {
+      if (fakePlayer) {
         continue;
       }
       if (!prediction::collisionCacheFits(pl->m_hazardCollisionObjectsCount,
@@ -399,13 +398,12 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
       continue;
     }
 
-    auto bot = Bot::get();
     EffectGameObject *obj = (EffectGameObject *)object;
     if (!obj)
       continue;
 
-    if ((bot->trajectory().playerHasActivated(player, obj) ||
-         bot->trajectory().realPlayerHasActivated(player, obj)) &&
+    if ((trajectory.playerHasActivated(player, obj) ||
+         trajectory.realPlayerHasActivated(player, obj)) &&
         (object->m_objectType != GameObjectType::Slope))
       continue;
 
@@ -447,20 +445,12 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
       player->m_lastActivatedPortal = object;
       activateForTrajectory(obj, player);
       phys::flipGravity(player, true);
-      playerMinX = player->getObjectRect().getMinX();
-      playerMaxX = player->getObjectRect().getMaxX();
-      playerMinY = player->getObjectRect().getMinY();
-      playerMaxY = player->getObjectRect().getMaxY();
       break;
     case GameObjectType::NormalGravityPortal:
       player->m_lastPortalPos = object->getPosition();
       player->m_lastActivatedPortal = object;
       activateForTrajectory(obj, player);
       phys::flipGravity(player, false);
-      playerMinX = player->getObjectRect().getMinX();
-      playerMaxX = player->getObjectRect().getMaxX();
-      playerMinY = player->getObjectRect().getMinY();
-      playerMaxY = player->getObjectRect().getMaxY();
       break;
     case GameObjectType::GravityTogglePortal:
       player->m_lastPortalPos = object->getPosition();
@@ -483,11 +473,6 @@ void collisionCheckObjects(GJBaseGameLayer *pl, PlayerObject *player,
         player->handleRotatedCollisionInternal(dt, object, emptyRect, false,
                                                false, true);
       }
-
-      playerMinX = player->getObjectRect().getMinX();
-      playerMaxX = player->getObjectRect().getMaxX();
-      playerMinY = player->getObjectRect().getMinY();
-      playerMaxY = player->getObjectRect().getMaxY();
 
       break;
     case GameObjectType::CustomRing:
@@ -708,7 +693,9 @@ void checkSpawnObjects(GJBaseGameLayer *pl, PlayerObject *player) {
   int startingIndex = startIt == related0.end() ? 0 : startIt->second;
   bool goingBack = backIt != related1.end() && backIt->second;
 
-  for (int i = startingIndex; static_cast<unsigned int>(i) < objects->count();
+  auto &trajectory = Bot::get()->trajectory();
+  const unsigned int objectTotal = objects->count();
+  for (int i = startingIndex; static_cast<unsigned int>(i) < objectTotal;
        i++) {
     SpawnTriggerGameObject *object =
         (SpawnTriggerGameObject *)objects->objectAtIndex(i);
@@ -741,9 +728,8 @@ void checkSpawnObjects(GJBaseGameLayer *pl, PlayerObject *player) {
 
     if (object->m_isGroupDisabled)
       continue;
-    auto bot = Bot::get();
-    if (bot->trajectory().playerHasActivated(player, object) ||
-        bot->trajectory().realPlayerHasActivated(player, object))
+    if (trajectory.playerHasActivated(player, object) ||
+        trajectory.realPlayerHasActivated(player, object))
       continue;
 
     if (!object->m_isTouchTriggered) {

@@ -26,6 +26,24 @@ boundaries, simulated FPS, resource budgets, and scene-tree traversal. It does n
 building with Geode 6 or testing in Geometry Dash 2.2091, especially for hooks,
 collisions, camera restoration, optional CBF integration, and dual mode.
 
+The prediction path is also micro-benchmarked without the SDK. The benchmark
+reports per-frame costs for the input timeline and the scene snapshot; timings
+depend on the machine, so it is a tool rather than a pass/fail check:
+
+```sh
+tests/benchmark.sh
+```
+
+### Render-path allocation budget
+
+A rendered frame must stay cheap: the snapshot walk reuses a flat pointer table
+and a stack buffer, so it never allocates per node, and the snapshot records and
+queued inputs are cleared and refilled instead of being allocated again. An
+input queue that is already ordered and inside the prediction window is consumed
+in place, without the copy and sort. Keep those invariants when editing
+`src/prediction/` or `MyBGL::visit`; the benchmark above exists to catch a
+regression such as a per-node container or a fresh vector per frame.
+
 ### Prediction safety limits and device/FPS considerations
 
 These are conservative per-render work limits, **not** a supported-device list

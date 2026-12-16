@@ -1,3 +1,12 @@
+# 2.3.7
+- Optimized the render path: the scene snapshot no longer allocates per node, so the worst-case snapshot walk is roughly 9x cheaper.
+- Snapshot records and queued inputs are reused between frames instead of being allocated every frame.
+- An already ordered, in-window input queue is now consumed without copying or sorting it, roughly halving the per-frame timeline cost.
+- Camera tweens are filtered in place and the game state is restored by move instead of a second full copy each frame.
+- Restoring the scene now skips nodes that rendering did not touch, and nodes are no longer cast to `CCRGBAProtocol` twice.
+- Removed unused player-rect queries and hoisted invariant lookups out of the per-object collision loop.
+- Added a prediction-path micro-benchmark (`tests/benchmark.sh`) and regression tests for the ordered-input and reused-scratch paths.
+
 # 2.3.6
 - Fixed some levels not working correctly
 
