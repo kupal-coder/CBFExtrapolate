@@ -627,6 +627,12 @@ class $modify(MyBGL, GJBaseGameLayer) {
     bool origPlayerDied = m_playerDied;
     bool hasP1 = m_player1 != nullptr;
     bool hasP2 = m_player2 != nullptr;
+    // The game has two live players inside a dual-mode segment of a
+    // single-player level, and for the whole of a two-player level. Only then
+    // does the second player have a simulation of its own to extrapolate.
+    bool dualActive =
+        m_gameState.m_isDualMode ||
+        (m_levelSettings && m_levelSettings->m_twoPlayerMode);
 
     if (m_objectLayer) {
       if (hasP1) {
@@ -639,7 +645,7 @@ class $modify(MyBGL, GJBaseGameLayer) {
         Bot::get()->trajectory().unsafeInner()->m_fakePlayer1 =
             m_fields->m_fakePlayer1;
       }
-      if (hasP2) {
+      if (hasP2 && dualActive) {
         if (!m_fields->m_fakePlayer2 ||
             m_fields->m_fakePlayer2->getParent() != this) {
           cleanUpFakePlayer(m_fields->m_fakePlayer2);
@@ -652,7 +658,7 @@ class $modify(MyBGL, GJBaseGameLayer) {
     }
     Bot::get()->trajectory().deactivateAllRemembered();
     if ((hasP1 && !m_fields->m_fakePlayer1) ||
-        (hasP2 && m_gameState.m_isDualMode && !m_fields->m_fakePlayer2)) {
+        (hasP2 && dualActive && !m_fields->m_fakePlayer2)) {
       GJBaseGameLayer::visit();
       return;
     }
@@ -884,7 +890,7 @@ class $modify(MyBGL, GJBaseGameLayer) {
       }
     }
 
-    if (hasP2 && m_fields->m_fakePlayer2 && m_gameState.m_isDualMode) {
+    if (hasP2 && m_fields->m_fakePlayer2 && dualActive) {
       auto &state = m_fields->p2;
       if (state.lastTime != 0 && !dead) {
         auto window = prediction::playerWindow(

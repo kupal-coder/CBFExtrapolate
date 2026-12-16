@@ -1,3 +1,8 @@
+# 2.3.9
+- Added second-player extrapolation for two-player-mode levels: the second player is predicted whenever the game actually has two live players (a dual-mode segment, or a two-player level) instead of only when the game state reports dual mode. A fake second player is only created and linked while it can be used.
+- Fixed the second player's prediction nearly freezing for a frame when a dual-mode segment starts after an earlier one (or after any long gap). Its recorded tick spacing then spans the part of the level where it was not simulating, which implied a near-zero time scale; a spacing longer than 0.25 s now falls back to the level's time warp. Covered by new regression cases.
+- Fixed `phys::startDashing` dereferencing a missing player or dash ring, which arrive as hook arguments, and `phys::stopDashing` dereferencing a missing player. Both now match `ringJump`'s guards.
+
 # 2.3.8
 - Fixed the teleport path writing through a fabricated `PlayerObject*` (the layer's variance table plus an offset) when a teleport arrived without a player: prediction could corrupt unrelated layer memory. A teleport without a player now does nothing.
 - Fixed `getGroup` reading the level's group table with `std::vector::at`, which threw out of the render hook (and terminated the game) for a group id the table does not have; it now reports no group instead. A missing group dictionary is tolerated, and the teleport caller no longer dereferences a missing group.

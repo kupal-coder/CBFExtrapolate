@@ -24,7 +24,8 @@ tests/run.sh
 It runs 1,000 deterministic cases, including input ordering, timestamp
 boundaries, simulated FPS, resource budgets, and scene-tree traversal. It does not replace
 building with Geode 6 or testing in Geometry Dash 2.2091, especially for hooks,
-collisions, camera restoration, optional CBF integration, and dual mode.
+collisions, camera restoration, optional CBF integration, dual-mode segments,
+and two-player mode.
 
 The prediction path is also micro-benchmarked without the SDK. The benchmark
 reports per-frame costs for the input timeline and the scene snapshot; timings
@@ -59,9 +60,13 @@ frame instead of attempting a partial prediction; it tries again next frame.
   is much smaller; this avoids sorting and simulating an unbounded backlog.
 - Prediction is capped to **0.25 game frames at 60 game frames per second**:
   approximately **4.167 ms of game time**, adjusted for time warp. Backwards,
-  non-finite, and rounding-sensitive timestamps are guarded. A long frame or
-  stall therefore does not cause an unlimited catch-up loop; visual smoothing
-  may temporarily be reduced. This is not a change to the game's physics FPS.
+  non-finite, and rounding-sensitive timestamps are guarded, as is a tick
+  spacing longer than **0.25 s** (a player that only started simulating, such as
+  the second player at the start of a dual-mode segment, or a hitch): the
+  level's time warp is used for that frame instead of a meaningless time scale.
+  A long frame or stall therefore does not cause an unlimited catch-up loop;
+  visual smoothing may temporarily be reduced. This is not a change to the
+  game's physics FPS.
 - Prediction is bypassed while paused, flipping, or in platformer mode, or
   when the scene, object layer, or level settings are unavailable. The soft
   toggle also bypasses it. Null spawn-object collections, missing ring sprites,

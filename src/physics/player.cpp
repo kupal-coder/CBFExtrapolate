@@ -7,6 +7,11 @@ using namespace geode::prelude;
 
 namespace phys {
 void startDashing(PlayerObject *player, DashRingObject *ring) {
+  // Called from the PlayerObject::startDashing hook, so both arguments come
+  // from the game. A dash without a ring has no direction or speed to read, and
+  // this path only ever runs for a player the mod simulated.
+  if (!player || !ring)
+    return;
   if (player->m_isDashing)
     return;
 
@@ -138,7 +143,7 @@ void startDashing(PlayerObject *player, DashRingObject *ring) {
 }
 
 void stopDashing(PlayerObject *player) {
-  if (!player->m_isDashing)
+  if (!player || !player->m_isDashing)
     return;
 
   player->m_isDashing = false;

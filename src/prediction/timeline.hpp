@@ -37,25 +37,33 @@ inline Window makeWindow(double last, double now, double timeScale) {
   return {end, end - last, timeScale, true};
 }
 
-// Thresholds for the tick measurement: below these values the recorded ticks
-// are missing or too close together for their spacing to be a usable estimate
-// of the rendered frame time, so the level's time warp is used instead.
+// Thresholds for the tick measurement: outside these values the recorded ticks
+// are missing, too close together, or too far apart for their spacing to be a
+// usable estimate of the rendered frame time, so the level's time warp is used
+// instead.
 constexpr double kMinTickTime = 0.0001;
 constexpr double kMinTickSpacing = 0.001;
+// A spacing this long (in seconds) cannot describe the rendered frame rate. It
+// comes from a player that was not simulating until this frame - the second
+// player at the start of a dual-mode segment, or one whose segment ended and
+// restarted - or from a long hitch. Such a spacing implies a time scale near
+// zero, which would freeze the predicted movement for that frame.
+constexpr double kMaxTickSpacing = 0.25;
 
 // Window for a player whose previous physics tick started at previousTick and
 // whose latest one started at lastTick, with tickSeconds of game time simulated
 // between them. The spacing of the physics ticks is used to recover the time
 // scale actually in effect (which differs from the level's time warp while the
 // game catches up or runs slow), falling back to timeWarp when a tick has not
-// been recorded or the measurement is unusable.
+// been recorded, the spacing is outside kMinTickSpacing..kMaxTickSpacing, or
+// the measurement is otherwise unusable.
 inline Window playerWindow(double previousTick, double lastTick,
                            double tickSeconds, double timeWarp, double now) {
   double timeScale = timeWarp;
   if (previousTick > kMinTickTime && lastTick > previousTick &&
       tickSeconds > kMinTickTime) {
     const double spacing = lastTick - previousTick;
-    if (spacing > kMinTickSpacing)
+    if (spacing > kMinTickSpacing && spacing <= kMaxTickSpacing)
       timeScale = (tickSeconds / kFramesPerSecond) / spacing;
   }
   return makeWindow(lastTick, now, timeScale);

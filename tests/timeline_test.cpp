@@ -292,6 +292,34 @@ static void playerWindowCases() {
             -1, "fallback window exceeded the frame budget");
   }
 
+  // The second player only starts ticking when a dual-mode segment begins (or
+  // when an earlier one restarts), so its first recorded spacing spans the part
+  // of the level where it was not simulating. Measuring that spacing would
+  // imply a time scale near zero and freeze the prediction for that frame, so
+  // the level's time warp is used instead.
+  for (auto [previousTick, lastTick] : {std::pair{5.0, 40.0},
+                                        std::pair{40.0, 41.0}}) {
+    auto window = prediction::playerWindow(previousTick, lastTick, 0.6, 1.5,
+                                           lastTick + 0.004);
+    require(window.valid && near(window.timeScale, 1.5), -1,
+            "stale tick spacing was measured");
+    require(window.seconds * window.timeScale * prediction::kFramesPerSecond <=
+                prediction::kMaxFrames + 1e-12,
+            -1, "stale spacing window exceeded the frame budget");
+  }
+
+  // Spacing inside the bound is still measured, including the slowest frame the
+  // suite simulates and the bound itself.
+  auto slowFrame = prediction::playerWindow(1.0, 1.2, 0.6, 2.0, 1.204);
+  require(slowFrame.valid && near(slowFrame.timeScale, 0.05), -1,
+          "in-bound tick spacing was not measured");
+  auto atBound = prediction::playerWindow(1.0, 1.25, 0.6, 2.0, 1.254);
+  require(atBound.valid &&
+              near(atBound.timeScale,
+                   (0.6 / prediction::kFramesPerSecond) /
+                       prediction::kMaxTickSpacing),
+          -1, "tick spacing at the bound was not measured");
+
   // An unusable time warp is sanitized rather than propagated.
   for (double warp : {0.0, -3.0, nan}) {
     auto window = prediction::playerWindow(0.0, 1.0, 0.6, warp, 1.001);
