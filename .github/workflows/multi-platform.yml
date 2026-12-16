@@ -46,6 +46,33 @@ jobs:
           combine: true
           target: ${{ matrix.config.target }}
 
+      # The action's log is only visible in this run's web view; republishing the
+      # first errors as annotations makes a failing platform diagnosable from the
+      # API as well.
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          cd "$GITHUB_WORKSPACE"
+          errors=""
+          if [ -f build/build.ninja ]; then
+            errors=$(cmake --build build --config Release --parallel 2>&1 \
+              | grep -iE "error:|undefined|fatal error|not found|No such file|no such file" \
+              | head -8)
+          fi
+          if [ -z "$errors" ] && [ -f build/CMakeFiles/CMakeConfigureLog.yaml ]; then
+            errors=$(grep -iE "error|failed|not found" \
+              build/CMakeFiles/CMakeConfigureLog.yaml | tail -8)
+          fi
+          echo "$errors"
+          i=0
+          while IFS= read -r line; do
+            i=$((i + 1))
+            if [ "$i" -gt 8 ]; then break; fi
+            echo "::error title=${{ matrix.config.name }} build $i::$(echo "$line" | tr -d '\r' | cut -c1-900)"
+          done <<< "$errors"
+
   package:
     name: Package builds
     runs-on: ubuntu-latest
